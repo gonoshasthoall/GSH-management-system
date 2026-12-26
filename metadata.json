@@ -1,0 +1,6 @@
+{
+  "name": "GSH Management System",
+  "description": "Enterprise business management platform for Gonoshastho Homeo featuring campaign analytics, dual-currency USD/BDT financials, appointments, bilingual English/Bengali support, and backend-enforced role permissions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
