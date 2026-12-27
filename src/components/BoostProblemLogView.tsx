@@ -468,7 +468,7 @@ export function BoostProblemLogView({
                                     : 'text-[#8C610B] dark:text-amber-200'
                                 }`}
                               >
-                                {isBillDone ? b.billDone : b.billPending}
+                                {isBillDone ? (language === 'bn' ? '✓ Bill Done' : '✓ Bill Done') : b.billPending}
                               </span>
                             </label>
                           ) : (
@@ -479,7 +479,7 @@ export function BoostProblemLogView({
                                   : 'bg-[#D99A22]/15 text-[#8C610B] dark:text-amber-200'
                               }`}
                             >
-                              {isBillDone ? b.billDone : b.billPending}
+                              {isBillDone ? '✓ Bill Done' : b.billPending}
                             </span>
                           )}
                         </td>

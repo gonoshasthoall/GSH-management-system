@@ -52,6 +52,7 @@ export function LoginGate({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [oauthBusy, setOauthBusy] = useState<'google' | 'facebook' | null>(null);
+  const [loginAs, setLoginAs] = useState<'admin' | 'user'>('admin');
 
   const popupRef = useRef<Window | null>(null);
   const pollRef = useRef<number | null>(null);
@@ -133,7 +134,7 @@ export function LoginGate({
       const endpoint = isSetup ? '/api/auth/setup-admin' : '/api/auth/login';
       const body = isSetup
         ? { name, email: identifier, password, rememberMe }
-        : { identifier, email: identifier, password, rememberMe };
+        : { identifier, email: identifier, password, rememberMe, loginAs };
       const res = await apiRequest<{
         user: ManagedUser;
         token: string;
@@ -234,7 +235,42 @@ export function LoginGate({
               </p>
             </div>
 
-            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+            {!isSetup && (
+              <div className="mt-5 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginAs('admin');
+                    setError(null);
+                  }}
+                  className={`h-12 px-3 rounded-2xl border-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    loginAs === 'admin'
+                      ? 'border-[#103D2B] bg-[#103D2B] text-white dark:border-[#16804A] dark:bg-[#16804A]'
+                      : 'border-[#172B24]/10 dark:border-[#23372F] bg-[#F5F7F6] dark:bg-[#1B2B24] text-[#395047] dark:text-[#C5D5CE]'
+                  }`}
+                >
+                  <ShieldCheck className="h-4 w-4 shrink-0" />
+                  <span>{language === 'bn' ? 'অ্যাডমিন লগ ইন' : 'Login as Admin'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginAs('user');
+                    setError(null);
+                  }}
+                  className={`h-12 px-3 rounded-2xl border-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    loginAs === 'user'
+                      ? 'border-[#103D2B] bg-[#103D2B] text-white dark:border-[#16804A] dark:bg-[#16804A]'
+                      : 'border-[#172B24]/10 dark:border-[#23372F] bg-[#F5F7F6] dark:bg-[#1B2B24] text-[#395047] dark:text-[#C5D5CE]'
+                  }`}
+                >
+                  <Eye className="h-4 w-4 shrink-0" />
+                  <span>{language === 'bn' ? 'ইউজার লগ ইন' : 'Login as User'}</span>
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="mt-5 space-y-4">
               {error && (
                 <div className="flex items-start gap-2 rounded-xl bg-[#D92332]/10 text-[#D92332] dark:text-rose-300 px-4 py-3 text-xs font-medium">
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
@@ -319,7 +355,9 @@ export function LoginGate({
                   ? t.modals.verifying
                   : isSetup
                   ? t.modals.claimAdminBtn
-                  : t.loginGate.signInBtn}
+                  : loginAs === 'admin'
+                  ? language === 'bn' ? 'অ্যাডমিন হিসেবে প্রবেশ করুন' : 'Login as Admin'
+                  : language === 'bn' ? 'ইউজার হিসেবে প্রবেশ করুন' : 'Login as User'}
               </button>
             </form>
 

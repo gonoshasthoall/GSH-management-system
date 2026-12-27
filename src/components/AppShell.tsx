@@ -26,6 +26,13 @@ import {
   UserCheck,
   BarChart3,
   UploadCloud,
+  Zap,
+  Receipt,
+  PieChart,
+  Layers,
+  UserPlus,
+  MessageSquare,
+  PhoneCall,
 } from 'lucide-react';
 import type {
   AdminTab,
@@ -96,10 +103,17 @@ export function AppShell({
     { id: 'profile', label: t.nav.profile, Icon: UserCircle2 },
   ];
 
+  const bn = language === 'bn';
   const toolItems: Array<{ id: NavSection; label: string; Icon: typeof Calculator }> = [
+    { id: 'boost_status', label: bn ? 'বুস্ট স্ট্যাটাস' : 'Boost Status', Icon: Zap },
+    { id: 'bill_status', label: bn ? 'বিল স্ট্যাটাস' : 'Bill Status', Icon: Receipt },
+    { id: 'bill_done_summary', label: bn ? 'বিল ডান সারসংক্ষেপ' : 'Bill Done Summary', Icon: PieChart },
+    { id: 'whole_app_sync', label: bn ? 'পুরো অ্যাপ আপডেট (লিংক)' : 'Link Data for Whole App Update', Icon: Layers },
+    { id: 'add_member', label: bn ? 'নতুন সদস্য (Add Member)' : 'Add Member', Icon: UserPlus },
+    { id: 'sms_leads', label: bn ? 'SMS / লিডস' : 'SMS/Leads', Icon: MessageSquare },
+    { id: 'contact_info', label: bn ? 'যোগাযোগ তথ্য' : 'Contact Info', Icon: PhoneCall },
     { id: 'problem_log', label: t.nav.problemLog, Icon: ClipboardCheck },
     { id: 'team_leaders', label: t.nav.teamLeaders, Icon: UserCheck },
-    { id: 'smart_import', label: t.nav.smartImport, Icon: UploadCloud },
     { id: 'calculator', label: t.nav.calculator, Icon: Calculator },
     { id: 'reports', label: t.nav.reports, Icon: BarChart3 },
   ];

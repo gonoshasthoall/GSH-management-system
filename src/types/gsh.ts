@@ -226,6 +226,13 @@ export type NavSection =
   | 'campaigns'
   | 'payments'
   | 'appointments'
+  | 'boost_status'
+  | 'bill_status'
+  | 'bill_done_summary'
+  | 'whole_app_sync'
+  | 'add_member'
+  | 'sms_leads'
+  | 'contact_info'
   | 'problem_log'
   | 'team_leaders'
   | 'smart_import'
@@ -275,12 +282,47 @@ export type ImportModule = 'campaigns' | 'payments' | 'team_leaders' | 'appointm
 
 export interface ImportAnalyzeResult {
   detectedModule: ImportModule;
-  sourceKind: 'excel' | 'csv' | 'image' | 'pdf' | 'google_sheet' | 'google_doc' | 'link' | 'text';
+  sourceKind: 'excel' | 'csv' | 'image' | 'pdf' | 'google_sheet' | 'google_doc' | 'link' | 'text' | 'json';
   sourceLabel: string;
   confidence: 'high' | 'medium' | 'low';
   rows: Record<string, string | number | boolean>[];
   warnings: string[];
   securityChecks: string[];
+}
+
+export interface WholeAppAnalyzeDiff {
+  campaigns: { total: number; newCount: number; updateCount: number };
+  payments: { total: number; newCount: number; updateCount: number };
+  teamLeaders: { total: number; newCount: number; updateCount: number };
+  appointments: { total: number; newCount: number; updateCount: number };
+  hasSettings: boolean;
+}
+
+export interface WholeAppAnalyzeResult {
+  sourceKind: 'excel' | 'csv' | 'image' | 'pdf' | 'google_sheet' | 'google_doc' | 'link' | 'text' | 'json';
+  sourceLabel: string;
+  confidence: 'high' | 'medium' | 'low';
+  detectedModules: ImportModule[];
+  campaigns: Record<string, string | number | boolean>[];
+  payments: Record<string, string | number | boolean>[];
+  teamLeaders: Record<string, string | number | boolean>[];
+  appointments: Record<string, string | number | boolean>[];
+  settingsPatch?: Partial<FinancialSettings>;
+  diff: WholeAppAnalyzeDiff;
+  warnings: string[];
+  securityChecks: string[];
+}
+
+export interface ShareSnapshotPayload {
+  token: string;
+  createdAt: string;
+  expiresAt: string;
+  createdByName: string;
+  settings: FinancialSettings;
+  campaigns: Campaign[];
+  payments: Payment[];
+  teamLeaders: TeamLeader[];
+  appointments: Appointment[];
 }
 
 export interface OAuthProvidersStatus {

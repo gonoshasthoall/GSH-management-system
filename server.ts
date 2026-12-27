@@ -4,8 +4,10 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import * as XLSX from 'xlsx';
 import {
   appendAudit,
+  createBackupSnapshot,
   getDb,
   hashPassword,
   sanitizeUser,
@@ -29,6 +31,7 @@ import type {
   Payment,
   PaymentMethod,
   PaymentStatus,
+  ShareSnapshotPayload,
   TeamLeader,
   UserRole,
   UserStatus,
@@ -36,7 +39,7 @@ import type {
 import { calculateDollarRateBreakdown, round2 } from './src/lib/calculations.ts';
 import { DEFAULT_CURRENCY_RATES } from './src/lib/currencies.ts';
 import { normalizePhoneKey } from './src/lib/contactLinks.ts';
-import { analyzeImportInput } from './server/smartImport.ts';
+import { analyzeImportInput, analyzeWholeAppInput } from './server/smartImport.ts';
 import {
   OAUTH_STATE_COOKIE_NAME,
   consumeOAuthState,
@@ -44,6 +47,59 @@ import {
   getOAuthRedirectUri,
   renderOAuthCallbackHtml,
 } from './server/oauthHelpers.ts';
+
+// ----------------- REAL-TIME SSE BROADCASTER -----------------
+const sseClients = new Set<Response>();
+let sseDataVersion = Date.now();
+
+function broadcastDataChange(module: string, action = 'update'): void {
+  sseDataVersion += 1;
+  const payload = JSON.stringify({
+    type: 'data:changed',
+    module,
+    action,
+    version: sseDataVersion,
+    at: new Date().toISOString(),
+  });
+  const frame = `event: data_changed\ndata: ${payload}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(frame);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+function saveAndBroadcast(db: ReturnType<typeof getDb>, module: string, action = 'update'): void {
+  saveDb(db);
+  broadcastDataChange(module, action);
+}
+
+function pushBillDoneNotification(
+  db: ReturnType<typeof getDb>,
+  campaign: Campaign,
+  actorName: string
+): void {
+  const rate = db.settings.usdToBdtRate || 145;
+  const usd = Number(campaign.spendUsd || 0).toFixed(2);
+  const bdt = Math.round((campaign.spendUsd || 0) * rate).toLocaleString('en-US');
+  const nowIso = new Date().toISOString();
+  db.notifications.unshift({
+    id: `ntf-bill-${crypto.randomUUID().slice(0, 8)}`,
+    title: `Bill Done: ${campaign.name}`,
+    titleBn: `বিল ডান: ${campaign.nameBn || campaign.name}`,
+    body: `${campaign.boostNo} · $${usd} (৳${bdt}) marked Bill Done by ${actorName}. Receipt is ready to download.`,
+    bodyBn: `${campaign.boostNo} · $${usd} (৳${bdt}) ${actorName} দ্বারা বিল ডান করা হয়েছে। রিসিপ্ট ডাউনলোড করতে প্রস্তুত।`,
+    severity: 'success',
+    timestamp: nowIso,
+    read: false,
+    targetTab: 'bill_done_summary',
+  });
+  if (db.notifications.length > 80) {
+    db.notifications = db.notifications.slice(0, 80);
+  }
+}
 
 const UPLOADS_DIR = path.resolve(process.cwd(), 'data', 'uploads');
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB decoded image limit
@@ -488,6 +544,28 @@ async function startServer(): Promise<void> {
     next();
   });
 
+  // Automatically notify all connected real-time clients on any successful data mutation
+  app.use('/api', (req, res, next) => {
+    const method = req.method.toUpperCase();
+    if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
+      const p = req.path || '';
+      const skip =
+        p.startsWith('/auth/') ||
+        p.startsWith('/export/') ||
+        p === '/import/analyze' ||
+        p === '/import/whole-app-analyze';
+      if (!skip) {
+        res.on('finish', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            const seg = p.split('/').filter(Boolean)[0] || 'data';
+            broadcastDataChange(seg, method.toLowerCase());
+          }
+        });
+      }
+    }
+    next();
+  });
+
   // Rate limit & Origin CSRF safeguard on cookie-authenticated mutations
   app.use('/api', apiRateLimit, (req, res, next) => {
     if (
@@ -854,6 +932,10 @@ async function startServer(): Promise<void> {
     const identifierFbKey = identifierLower.replace(/^@/, '').replace(/^https?:\/\/(www\.|m\.)?(facebook|fb)\.com\//i, '').replace(/\/+$/, '');
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const rememberMe = Boolean(req.body?.rememberMe);
+    const loginAs =
+      req.body?.loginAs === 'admin' || req.body?.loginAs === 'user'
+        ? (req.body.loginAs as 'admin' | 'user')
+        : undefined;
 
     if (!password) {
       res.status(400).json({ error: 'Please enter your password.' });
@@ -870,6 +952,12 @@ async function startServer(): Promise<void> {
         providedBuf.length === envBuf.length && crypto.timingSafeEqual(providedBuf, envBuf);
 
       if (matchesEnv) {
+        if (loginAs === 'user') {
+          res.status(403).json({
+            error: 'This is an Administrator passcode. Please switch to "Login as Admin".',
+          });
+          return;
+        }
         const actorEmail = isValidEmail(identifierLower) ? identifierLower : 'admin@gshomeo.org';
         const now = new Date().toISOString();
         appendAudit(db, {
@@ -930,6 +1018,18 @@ async function startServer(): Promise<void> {
     }
     if (user.status !== 'active') {
       res.status(403).json({ error: 'This account is suspended. Contact an administrator.' });
+      return;
+    }
+    if (loginAs === 'admin' && user.role !== 'admin') {
+      res.status(403).json({
+        error: 'This account is a User (Viewer) account. Please switch to "Login as User".',
+      });
+      return;
+    }
+    if (loginAs === 'user' && user.role === 'admin') {
+      res.status(403).json({
+        error: 'This is an Administrator account. Please switch to "Login as Admin".',
+      });
       return;
     }
 
@@ -1220,6 +1320,10 @@ async function startServer(): Promise<void> {
       db.payments.unshift(payment);
     }
 
+    if (billStatus === 'done') {
+      pushBillDoneNotification(db, campaign, req.authUser!.name);
+    }
+
     appendAudit(db, {
       actorEmail: req.authUser!.email,
       actorName: req.authUser!.name,
@@ -1242,6 +1346,7 @@ async function startServer(): Promise<void> {
     }
     const billStatus: BillStatus = req.body?.billStatus === 'done' ? 'done' : 'pending';
     const campaign = db.campaigns[idx];
+    const prevStatus = campaign.billStatus;
     campaign.billStatus = billStatus;
     campaign.updatedAt = new Date().toISOString();
 
@@ -1254,6 +1359,10 @@ async function startServer(): Promise<void> {
       }
     });
 
+    if (billStatus === 'done' && prevStatus !== 'done') {
+      pushBillDoneNotification(db, campaign, req.authUser!.name);
+    }
+
     appendAudit(db, {
       actorEmail: req.authUser!.email,
       actorName: req.authUser!.name,
@@ -1264,7 +1373,7 @@ async function startServer(): Promise<void> {
       summary: `Marked ${campaign.code} (${campaign.name}) bill as ${billStatus === 'done' ? 'Done' : 'Pending'}.`,
     });
     saveDb(db);
-    res.json({ campaign });
+    res.json({ campaign, notifications: db.notifications });
   });
 
   app.patch('/api/campaigns/:id/boost-status', requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -1497,6 +1606,10 @@ async function startServer(): Promise<void> {
         p.updatedAt = new Date().toISOString();
       }
     });
+
+    if (updated.billStatus === 'done' && existing.billStatus !== 'done') {
+      pushBillDoneNotification(db, updated, req.authUser!.name);
+    }
 
     appendAudit(db, {
       actorEmail: req.authUser!.email,
@@ -2780,8 +2893,777 @@ async function startServer(): Promise<void> {
       entityId: targetModule,
       summary: `Smart-imported ${importedCount} ${targetModule.replace('_', ' ')} records.`,
     });
-    saveDb(db);
+    saveAndBroadcast(db, targetModule, 'import');
     res.status(201).json({ importedCount, module: targetModule });
+  });
+
+  // ----------------- REAL-TIME LIVE SYNC (SSE, Auth-Gated) -----------------
+  app.get('/api/events', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    res.write(
+      `event: connected\ndata: ${JSON.stringify({
+        type: 'connected',
+        version: sseDataVersion,
+        at: new Date().toISOString(),
+      })}\n\n`
+    );
+
+    sseClients.add(res);
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`: heartbeat ${Date.now()}\n\n`);
+      } catch {
+        clearInterval(heartbeat);
+        sseClients.delete(res);
+      }
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      sseClients.delete(res);
+    });
+  });
+
+  // ----------------- WHOLE-APP AUTO-ANALYSIS & MERGE/REPLACE IMPORT -----------------
+  app.post(
+    '/api/import/whole-app-analyze',
+    requireAdmin,
+    importRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const body = req.body || {};
+        const mode = body.mode === 'link' || body.mode === 'text' ? body.mode : 'file';
+        const db = getDb();
+        const result = await analyzeWholeAppInput(
+          {
+            mode,
+            fileName: typeof body.fileName === 'string' ? body.fileName : undefined,
+            mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+            fileDataUrl: typeof body.fileDataUrl === 'string' ? body.fileDataUrl : undefined,
+            url: typeof body.url === 'string' ? body.url : undefined,
+            rawText: typeof body.rawText === 'string' ? body.rawText : undefined,
+          },
+          {
+            campaigns: db.campaigns,
+            payments: db.payments,
+            teamLeaders: db.teamLeaders,
+            appointments: db.appointments,
+          }
+        );
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to analyze whole-app update source.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/import/whole-app-apply',
+    requireAdmin,
+    importRateLimit,
+    (req: AuthenticatedRequest, res) => {
+      const body = req.body || {};
+      const importMode: 'merge' | 'replace' = body.importMode === 'replace' ? 'replace' : 'merge';
+      const confirmReplace = Boolean(body.confirmReplace);
+      const campaignsIn = Array.isArray(body.campaigns) ? body.campaigns.slice(0, 250) : [];
+      const paymentsIn = Array.isArray(body.payments) ? body.payments.slice(0, 250) : [];
+      const teamLeadersIn = Array.isArray(body.teamLeaders) ? body.teamLeaders.slice(0, 250) : [];
+      const appointmentsIn = Array.isArray(body.appointments) ? body.appointments.slice(0, 250) : [];
+      const settingsPatch =
+        body.settingsPatch && typeof body.settingsPatch === 'object' ? body.settingsPatch : null;
+
+      if (importMode === 'replace' && !confirmReplace) {
+        res.status(400).json({ error: 'Please confirm replacing all existing data.' });
+        return;
+      }
+
+      if (
+        campaignsIn.length === 0 &&
+        paymentsIn.length === 0 &&
+        teamLeadersIn.length === 0 &&
+        appointmentsIn.length === 0 &&
+        !settingsPatch
+      ) {
+        res.status(400).json({ error: 'No records available to apply.' });
+        return;
+      }
+
+      const db = getDb();
+      let backupFilename = '';
+      if (importMode === 'replace') {
+        backupFilename = createBackupSnapshot(db, 'pre-replace');
+      }
+
+      const nowIso = new Date().toISOString();
+      const today = nowIso.slice(0, 10);
+      const counts = {
+        campaignsAdded: 0,
+        campaignsUpdated: 0,
+        paymentsAdded: 0,
+        paymentsUpdated: 0,
+        teamLeadersAdded: 0,
+        teamLeadersUpdated: 0,
+        appointmentsAdded: 0,
+        appointmentsUpdated: 0,
+        settingsUpdated: false,
+      };
+
+      const buildCampaign = (r: Record<string, unknown>, existing?: Campaign): Campaign => {
+        const spendUsd =
+          r.spendUsd !== undefined ? finiteNonNeg(r.spendUsd) : existing?.spendUsd || 0;
+        const budgetCapUsd =
+          r.budgetCapUsd !== undefined && finiteNonNeg(r.budgetCapUsd) > 0
+            ? finiteNonNeg(r.budgetCapUsd)
+            : existing?.budgetCapUsd || db.settings.defaultBudgetCapUsd || 21;
+        const dollarExtendedUsd =
+          r.dollarExtendedUsd !== undefined
+            ? finiteNonNeg(r.dollarExtendedUsd)
+            : existing?.dollarExtendedUsd || 0;
+        const campaignType: CampaignType =
+          r.campaignType === 'old' || r.campaignType === 'other' || r.campaignType === 'new'
+            ? r.campaignType
+            : existing?.campaignType || 'new';
+        const billStatus: BillStatus =
+          r.billStatus === 'done' || r.billStatus === 'pending'
+            ? r.billStatus
+            : existing?.billStatus || 'pending';
+        const smsLeads =
+          r.smsLeads !== undefined || r.leads !== undefined
+            ? finiteInt(r.smsLeads ?? r.leads)
+            : existing?.smsLeads || existing?.leads || 0;
+        const name = cleanStr(r.name, 120) || existing?.name || 'Untitled';
+        const boostDone =
+          typeof r.boostDone === 'boolean' ? r.boostDone : existing?.boostDone || false;
+        return {
+          id: existing?.id || cleanStr(r.id, 40) || `cmp-${crypto.randomUUID().slice(0, 8)}`,
+          code:
+            cleanStr(r.code, 30) ||
+            existing?.code ||
+            `GSH-${String(db.campaigns.length + counts.campaignsAdded + 1).padStart(3, '0')}`,
+          name,
+          nameBn: cleanStr(r.nameBn, 160) || existing?.nameBn || name,
+          mobileNo: cleanStr(r.mobileNo, 30) || existing?.mobileNo || '',
+          email: cleanStr(r.email, 160) || existing?.email || '',
+          teamLeader: cleanStr(r.teamLeader, 80) || existing?.teamLeader || req.authUser!.name,
+          boostNo: cleanStr(r.boostNo, 30) || existing?.boostNo || '1st Boost',
+          boostFrom: cleanStr(r.boostFrom, 80) || existing?.boostFrom || '',
+          boostRequestDate:
+            cleanStr(r.boostRequestDate, 20) || existing?.boostRequestDate || '',
+          joiningDate: cleanStr(r.joiningDate, 20) || existing?.joiningDate || '',
+          gender:
+            r.gender === 'Male' || r.gender === 'Female' || r.gender === 'Other'
+              ? r.gender
+              : existing?.gender || '',
+          campaignType,
+          adType: cleanStr(r.adType, 60) || existing?.adType || 'SMS / Messages',
+          resultsRaw: cleanStr(r.resultsRaw, 60) || existing?.resultsRaw || String(smsLeads),
+          billStatus,
+          boostDone,
+          boostDoneDate: boostDone ? cleanStr(r.boostDoneDate, 20) || existing?.boostDoneDate || today : null,
+          websiteDone:
+            typeof r.websiteDone === 'boolean' ? r.websiteDone : existing?.websiteDone || false,
+          googleFormDone:
+            typeof r.googleFormDone === 'boolean'
+              ? r.googleFormDone
+              : existing?.googleFormDone || false,
+          boostStatus: BOOST_STATUSES.includes(r.boostStatus as BoostUpdateStatus)
+            ? (r.boostStatus as BoostUpdateStatus)
+            : existing?.boostStatus || 'active',
+          channel: CAMPAIGN_CHANNELS.includes(r.channel as CampaignChannel)
+            ? (r.channel as CampaignChannel)
+            : existing?.channel || 'Meta Ads',
+          status: billStatus === 'done' ? 'completed' : existing?.status || 'active',
+          region: cleanStr(r.region, 80) || existing?.region || 'Dhaka Division',
+          owner: cleanStr(r.owner || r.teamLeader, 80) || existing?.owner || req.authUser!.name,
+          startDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.startDate || ''))
+            ? String(r.startDate)
+            : existing?.startDate || today,
+          endDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.endDate || ''))
+            ? String(r.endDate)
+            : existing?.endDate || today,
+          hasNoEndDate:
+            typeof r.hasNoEndDate === 'boolean' ? r.hasNoEndDate : existing?.hasNoEndDate || false,
+          boostDateExtendedDays:
+            r.boostDateExtendedDays !== undefined
+              ? finiteInt(r.boostDateExtendedDays)
+              : existing?.boostDateExtendedDays || 0,
+          dollarExtendedUsd,
+          budgetCapUsd,
+          budgetUsd: round2(budgetCapUsd + dollarExtendedUsd),
+          spendUsd,
+          reach: r.reach !== undefined ? finiteInt(r.reach) : existing?.reach || 0,
+          impressions:
+            r.impressions !== undefined ? finiteInt(r.impressions) : existing?.impressions || 0,
+          leads: smsLeads,
+          smsLeads,
+          conversions:
+            r.conversions !== undefined ? finiteInt(r.conversions) : existing?.conversions || 0,
+          problem: cleanStr(r.problem, 300) || existing?.problem || '',
+          solution: cleanStr(r.solution, 300) || existing?.solution || '',
+          facebookPageLink:
+            cleanFbIdOrLink(r.facebookPageLink) || existing?.facebookPageLink || '',
+          boostPostLink: cleanHttpUrl(r.boostPostLink) || existing?.boostPostLink || '',
+          adCreativeId: cleanStr(r.adCreativeId, 60) || existing?.adCreativeId || '',
+          notes: cleanStr(r.notes, 400) || existing?.notes || '',
+          createdAt: existing?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+      };
+
+      if (campaignsIn.length > 0) {
+        if (importMode === 'replace') {
+          db.campaigns = [];
+          for (const r of campaignsIn) {
+            if (!cleanStr(r?.name, 120)) continue;
+            db.campaigns.push(buildCampaign(r));
+            counts.campaignsAdded += 1;
+          }
+        } else {
+          for (const r of campaignsIn) {
+            const name = cleanStr(r?.name, 120);
+            if (!name) continue;
+            const id = cleanStr(r?.id, 40);
+            const code = cleanStr(r?.code, 30).toLowerCase();
+            const phone = normalizePhoneKey(String(r?.mobileNo || ''));
+            const boostNo = cleanStr(r?.boostNo, 30).toLowerCase();
+            const idx = db.campaigns.findIndex(
+              (c) =>
+                (id && c.id === id) ||
+                (code && c.code.toLowerCase() === code) ||
+                (c.name.trim().toLowerCase() === name.toLowerCase() &&
+                  (!phone || normalizePhoneKey(c.mobileNo) === phone) &&
+                  (!boostNo || c.boostNo.trim().toLowerCase() === boostNo))
+            );
+            if (idx >= 0) {
+              db.campaigns[idx] = buildCampaign(r, db.campaigns[idx]);
+              counts.campaignsUpdated += 1;
+            } else {
+              db.campaigns.push(buildCampaign(r));
+              counts.campaignsAdded += 1;
+            }
+          }
+        }
+      }
+
+      if (paymentsIn.length > 0) {
+        const makePay = (r: Record<string, unknown>, existing?: Payment): Payment => {
+          const rate =
+            r.exchangeRate !== undefined && finiteNonNeg(r.exchangeRate) > 0
+              ? finiteNonNeg(r.exchangeRate)
+              : existing?.exchangeRate || db.settings.usdToBdtRate || 145;
+          const amountUsd =
+            r.amountUsd !== undefined ? finiteNonNeg(r.amountUsd) : existing?.amountUsd || 0;
+          const paidUsd =
+            r.paidUsd !== undefined ? finiteNonNeg(r.paidUsd) : existing?.paidUsd || 0;
+          const status: PaymentStatus =
+            r.status === 'paid' || r.status === 'partial' || r.status === 'pending'
+              ? r.status
+              : amountUsd > 0 && paidUsd >= amountUsd
+              ? 'paid'
+              : paidUsd > 0
+              ? 'partial'
+              : existing?.status || 'pending';
+          const method: PaymentMethod = PAYMENT_METHODS.includes(r.method as PaymentMethod)
+            ? (r.method as PaymentMethod)
+            : existing?.method || 'bKash';
+          const campaignName =
+            cleanStr(r.campaignName || r.description, 120) || existing?.campaignName || 'Client';
+          return {
+            id: existing?.id || cleanStr(r.id, 40) || `pay-${crypto.randomUUID().slice(0, 8)}`,
+            invoiceNo:
+              cleanStr(r.invoiceNo, 30) ||
+              existing?.invoiceNo ||
+              `INV-${String(db.payments.length + counts.paymentsAdded + 1).padStart(3, '0')}`,
+            campaignId: cleanStr(r.campaignId, 40) || existing?.campaignId || '',
+            campaignName,
+            mobileNo: cleanStr(r.mobileNo, 30) || existing?.mobileNo || '',
+            boostNo: cleanStr(r.boostNo, 30) || existing?.boostNo || '1st Boost',
+            description: cleanStr(r.description, 160) || existing?.description || campaignName,
+            amountUsd,
+            paidUsd: status === 'paid' && paidUsd === 0 ? amountUsd : paidUsd,
+            exchangeRate: rate,
+            status,
+            method,
+            dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.dueDate || ''))
+              ? String(r.dueDate)
+              : existing?.dueDate || today,
+            paidDate: status === 'paid' ? existing?.paidDate || today : null,
+            reference: cleanStr(r.reference, 80) || existing?.reference || '',
+            notes: cleanStr(r.notes, 400) || existing?.notes || '',
+            receiptUrl: existing?.receiptUrl,
+            updatedAt: nowIso,
+          };
+        };
+
+        if (importMode === 'replace') {
+          db.payments = [];
+          for (const r of paymentsIn) {
+            if (!cleanStr(r?.campaignName || r?.description, 120)) continue;
+            db.payments.push(makePay(r));
+            counts.paymentsAdded += 1;
+          }
+        } else {
+          for (const r of paymentsIn) {
+            const name = cleanStr(r?.campaignName || r?.description, 120);
+            if (!name) continue;
+            const id = cleanStr(r?.id, 40);
+            const inv = cleanStr(r?.invoiceNo, 30).toLowerCase();
+            const boostNo = cleanStr(r?.boostNo, 30).toLowerCase();
+            const idx = db.payments.findIndex(
+              (p) =>
+                (id && p.id === id) ||
+                (inv && p.invoiceNo.toLowerCase() === inv) ||
+                (p.campaignName.trim().toLowerCase() === name.toLowerCase() &&
+                  p.boostNo.trim().toLowerCase() === boostNo)
+            );
+            if (idx >= 0) {
+              db.payments[idx] = makePay(r, db.payments[idx]);
+              counts.paymentsUpdated += 1;
+            } else {
+              db.payments.push(makePay(r));
+              counts.paymentsAdded += 1;
+            }
+          }
+        }
+      }
+
+      if (teamLeadersIn.length > 0) {
+        const makeTl = (r: Record<string, unknown>, existing?: TeamLeader): TeamLeader => {
+          const name = cleanStr(r.name, 100) || existing?.name || 'Leader';
+          const emailRaw = cleanStr(r.email, 160);
+          return {
+            id: existing?.id || cleanStr(r.id, 40) || `tl-${crypto.randomUUID().slice(0, 8)}`,
+            name,
+            nameBn: cleanStr(r.nameBn, 120) || existing?.nameBn || name,
+            phone: cleanStr(r.phone, 30) || existing?.phone || '',
+            email: emailRaw && isValidEmail(emailRaw) ? emailRaw : existing?.email || '',
+            facebookId: cleanFbIdOrLink(r.facebookId) || existing?.facebookId || '',
+            designation: cleanStr(r.designation, 80) || existing?.designation || '',
+            department: cleanStr(r.department, 80) || existing?.department || '',
+            region: cleanStr(r.region, 80) || existing?.region || '',
+            avatarUrl: existing?.avatarUrl || '',
+            notes: cleanStr(r.notes, 400) || existing?.notes || '',
+            status: r.status === 'inactive' ? 'inactive' : existing?.status || 'active',
+            createdAt: existing?.createdAt || nowIso,
+            updatedAt: nowIso,
+          };
+        };
+
+        if (importMode === 'replace') {
+          db.teamLeaders = [];
+          for (const r of teamLeadersIn) {
+            if (!cleanStr(r?.name, 100)) continue;
+            db.teamLeaders.push(makeTl(r));
+            counts.teamLeadersAdded += 1;
+          }
+        } else {
+          for (const r of teamLeadersIn) {
+            const name = cleanStr(r?.name, 100);
+            if (!name) continue;
+            const id = cleanStr(r?.id, 40);
+            const idx = db.teamLeaders.findIndex(
+              (l) => (id && l.id === id) || l.name.trim().toLowerCase() === name.toLowerCase()
+            );
+            if (idx >= 0) {
+              db.teamLeaders[idx] = makeTl(r, db.teamLeaders[idx]);
+              counts.teamLeadersUpdated += 1;
+            } else {
+              db.teamLeaders.push(makeTl(r));
+              counts.teamLeadersAdded += 1;
+            }
+          }
+        }
+      }
+
+      if (appointmentsIn.length > 0) {
+        const makeApt = (r: Record<string, unknown>, existing?: Appointment): Appointment => {
+          const title = cleanStr(r.title || r.participant, 120) || existing?.title || 'Appointment';
+          return {
+            id: existing?.id || cleanStr(r.id, 40) || `apt-${crypto.randomUUID().slice(0, 8)}`,
+            title,
+            titleBn: cleanStr(r.titleBn, 140) || existing?.titleBn || title,
+            type: APPOINTMENT_TYPES.includes(r.type as AppointmentType)
+              ? (r.type as AppointmentType)
+              : existing?.type || 'Consultation',
+            participant: cleanStr(r.participant, 120) || existing?.participant || '',
+            branch: cleanStr(r.branch, 80) || existing?.branch || 'Dhanmondi Head Office',
+            date: /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || ''))
+              ? String(r.date)
+              : existing?.date || today,
+            time: cleanStr(r.time, 20) || existing?.time || '10:30',
+            durationMins:
+              r.durationMins !== undefined ? finiteInt(r.durationMins) || 45 : existing?.durationMins || 45,
+            status: APPOINTMENT_STATUSES.includes(r.status as AppointmentStatus)
+              ? (r.status as AppointmentStatus)
+              : existing?.status || 'upcoming',
+            notes: cleanStr(r.notes, 400) || existing?.notes || '',
+            updatedAt: nowIso,
+          };
+        };
+
+        if (importMode === 'replace') {
+          db.appointments = [];
+          for (const r of appointmentsIn) {
+            if (!cleanStr(r?.title || r?.participant, 120)) continue;
+            db.appointments.push(makeApt(r));
+            counts.appointmentsAdded += 1;
+          }
+        } else {
+          for (const r of appointmentsIn) {
+            const title = cleanStr(r?.title || r?.participant, 120);
+            if (!title) continue;
+            const id = cleanStr(r?.id, 40);
+            const date = /^\d{4}-\d{2}-\d{2}$/.test(String(r?.date || '')) ? String(r.date) : '';
+            const idx = db.appointments.findIndex(
+              (a) =>
+                (id && a.id === id) ||
+                (a.title.trim().toLowerCase() === title.toLowerCase() && (!date || a.date === date))
+            );
+            if (idx >= 0) {
+              db.appointments[idx] = makeApt(r, db.appointments[idx]);
+              counts.appointmentsUpdated += 1;
+            } else {
+              db.appointments.push(makeApt(r));
+              counts.appointmentsAdded += 1;
+            }
+          }
+        }
+      }
+
+      if (settingsPatch) {
+        if (typeof settingsPatch.usdToBdtRate === 'number' && settingsPatch.usdToBdtRate > 0 && settingsPatch.usdToBdtRate < 1000) {
+          db.settings.usdToBdtRate = round2(settingsPatch.usdToBdtRate);
+          counts.settingsUpdated = true;
+        }
+        if (typeof settingsPatch.mainDollarRate === 'number' && settingsPatch.mainDollarRate > 0 && settingsPatch.mainDollarRate < 1000) {
+          db.settings.mainDollarRate = round2(settingsPatch.mainDollarRate);
+          counts.settingsUpdated = true;
+        }
+        if (typeof settingsPatch.vatRatePercent === 'number' && settingsPatch.vatRatePercent >= 0 && settingsPatch.vatRatePercent <= 100) {
+          db.settings.vatRatePercent = round2(settingsPatch.vatRatePercent);
+          counts.settingsUpdated = true;
+        }
+        if (typeof settingsPatch.taxRatePercent === 'number' && settingsPatch.taxRatePercent >= 0 && settingsPatch.taxRatePercent <= 100) {
+          db.settings.taxRatePercent = round2(settingsPatch.taxRatePercent);
+          counts.settingsUpdated = true;
+        }
+        if (typeof settingsPatch.defaultBudgetCapUsd === 'number' && settingsPatch.defaultBudgetCapUsd > 0 && settingsPatch.defaultBudgetCapUsd <= 100000) {
+          db.settings.defaultBudgetCapUsd = round2(settingsPatch.defaultBudgetCapUsd);
+          counts.settingsUpdated = true;
+        }
+        if (counts.settingsUpdated) db.settings.updatedAt = nowIso;
+      }
+
+      appendAudit(db, {
+        actorEmail: req.authUser!.email,
+        actorName: req.authUser!.name,
+        actorRole: req.authUser!.role,
+        module: 'import',
+        action: 'update',
+        entityId: importMode,
+        summary: `Whole-app ${importMode.toUpperCase()} import: +${counts.campaignsAdded}/~${counts.campaignsUpdated} campaigns, +${counts.paymentsAdded}/~${counts.paymentsUpdated} payments, +${counts.teamLeadersAdded}/~${counts.teamLeadersUpdated} leaders, +${counts.appointmentsAdded}/~${counts.appointmentsUpdated} appointments${backupFilename ? ` (backup: ${backupFilename})` : ''}.`,
+      });
+      saveAndBroadcast(db, 'whole_app', importMode);
+      res.json({ ok: true, importMode, counts, backupFilename });
+    }
+  );
+
+  // ----------------- FULL MULTI-FORMAT EXPORT SUITE -----------------
+  app.get('/api/export/excel', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const rate = db.settings.usdToBdtRate || 145;
+    const wb = XLSX.utils.book_new();
+
+    const billDoneList = db.campaigns.filter((c) => c.billStatus === 'done');
+    const billPendingList = db.campaigns.filter((c) => c.billStatus !== 'done');
+    const totalSpendUsd = round2(db.campaigns.reduce((s, c) => s + (c.spendUsd || 0), 0));
+    const billDoneUsd = round2(billDoneList.reduce((s, c) => s + (c.spendUsd || 0), 0));
+    const billPendingUsd = round2(billPendingList.reduce((s, c) => s + (c.spendUsd || 0), 0));
+
+    const summarySheet = XLSX.utils.json_to_sheet([
+      { Metric: 'Organization', Value: db.settings.organizationName },
+      { Metric: 'Exported At', Value: new Date().toISOString() },
+      { Metric: 'USD to BDT Rate', Value: rate },
+      { Metric: 'Total Campaigns', Value: db.campaigns.length },
+      { Metric: 'Total Spend (USD)', Value: totalSpendUsd },
+      { Metric: 'Total Spend (BDT)', Value: round2(totalSpendUsd * rate) },
+      { Metric: 'Bill Done Count', Value: billDoneList.length },
+      { Metric: 'Bill Done (USD)', Value: billDoneUsd },
+      { Metric: 'Bill Done (BDT)', Value: round2(billDoneUsd * rate) },
+      { Metric: 'Bill Pending Count', Value: billPendingList.length },
+      { Metric: 'Bill Pending (USD)', Value: billPendingUsd },
+      { Metric: 'Bill Pending (BDT)', Value: round2(billPendingUsd * rate) },
+      { Metric: 'Boost Done Count', Value: db.campaigns.filter((c) => Boolean(c.boostDone)).length },
+      { Metric: 'Total SMS/Leads', Value: db.campaigns.reduce((s, c) => s + (c.smsLeads || c.leads || 0), 0) },
+      { Metric: 'Team Leaders Count', Value: db.teamLeaders.length },
+      { Metric: 'Payments Count', Value: db.payments.length },
+      { Metric: 'Appointments Count', Value: db.appointments.length },
+    ]);
+    XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
+
+    const campRows = db.campaigns.map((c, idx) => ({
+      SL: idx + 1,
+      ID: c.id,
+      Code: c.code,
+      'Campaign Name': c.name,
+      'Name (BN)': c.nameBn,
+      'Mobile No.': c.mobileNo,
+      Email: c.email || '',
+      'Team Leader': c.teamLeader,
+      'Boost No.': c.boostNo,
+      'Boost From': c.boostFrom || '',
+      Type: c.campaignType,
+      'Ad Type': c.adType || '',
+      'Bill Status': c.billStatus === 'done' ? 'Bill Done' : 'Pending',
+      'Boost Done': c.boostDone ? 'Yes' : 'No',
+      'Boost Status': c.boostStatus,
+      'Spend ($)': c.spendUsd,
+      'Spend (৳)': round2((c.spendUsd || 0) * rate),
+      'Budget Cap ($)': c.budgetCapUsd,
+      'Extended ($)': c.dollarExtendedUsd,
+      'SMS/Leads': c.smsLeads || c.leads || 0,
+      Results: c.resultsRaw || '',
+      Reach: c.reach || 0,
+      Impressions: c.impressions || 0,
+      'Start Date': c.startDate,
+      'End Date': c.hasNoEndDate ? 'No end date' : c.endDate,
+      Problem: c.problem || '',
+      Solution: c.solution || '',
+      'Facebook Link': c.facebookPageLink || '',
+      'Boost Post Link': c.boostPostLink || '',
+      Notes: c.notes || '',
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(campRows), 'Campaigns');
+
+    const doneRows = campRows.filter((r) => r['Bill Status'] === 'Bill Done');
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(doneRows.length ? doneRows : [{ Note: 'No Bill Done records yet' }]),
+      'Bill Done Summary'
+    );
+
+    const payRows = db.payments.map((p, idx) => ({
+      SL: idx + 1,
+      Invoice: p.invoiceNo,
+      'Campaign Name': p.campaignName,
+      'Mobile No.': p.mobileNo,
+      'Boost No.': p.boostNo,
+      'Amount ($)': p.amountUsd,
+      'Amount (৳)': round2((p.amountUsd || 0) * (p.exchangeRate || rate)),
+      'Paid ($)': p.paidUsd,
+      'Paid (৳)': round2((p.paidUsd || 0) * (p.exchangeRate || rate)),
+      Rate: p.exchangeRate || rate,
+      Status: p.status,
+      Method: p.method,
+      'Due Date': p.dueDate,
+      'Paid Date': p.paidDate || '',
+      Reference: p.reference || '',
+      Notes: p.notes || '',
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(payRows), 'Payments');
+
+    const tlRows = db.teamLeaders.map((l, idx) => ({
+      SL: idx + 1,
+      Name: l.name,
+      'Name (BN)': l.nameBn,
+      Phone: l.phone,
+      Email: l.email,
+      'Facebook ID': l.facebookId || '',
+      Designation: l.designation,
+      Department: l.department,
+      Region: l.region,
+      Status: l.status,
+      Notes: l.notes,
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(tlRows), 'Team Leaders');
+
+    const aptRows = db.appointments.map((a, idx) => ({
+      SL: idx + 1,
+      Title: a.title,
+      'Title (BN)': a.titleBn,
+      Participant: a.participant,
+      Type: a.type,
+      Branch: a.branch,
+      Date: a.date,
+      Time: a.time,
+      Status: a.status,
+      Notes: a.notes,
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(aptRows), 'Appointments');
+
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const filename = `gsh-complete-report-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    appendAudit(db, {
+      actorEmail: req.authUser!.email,
+      actorName: req.authUser!.name,
+      actorRole: req.authUser!.role,
+      module: 'reports',
+      action: 'export',
+      entityId: 'excel',
+      summary: `Exported complete multi-sheet Excel workbook (${db.campaigns.length} campaigns).`,
+    });
+    saveDb(db);
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buf);
+  });
+
+  app.get('/api/export/google-sheet-csv', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const rate = db.settings.usdToBdtRate || 145;
+    const esc = (v: unknown) => {
+      const s = String(v ?? '');
+      // Prevent CSV formula injection
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'SL', 'Code', 'Campaign Name', 'Mobile No.', 'Email', 'Team Leader', 'Boost No.', 'Boost From',
+      'Type', 'Ad Type', 'Bill Status', 'Boost Done', 'Boost Status', 'Spend ($)', 'Spend (BDT)',
+      'Budget Cap ($)', 'SMS/Leads', 'Results', 'Reach', 'Impressions', 'Start Date', 'End Date',
+      'Problem', 'Solution', 'Facebook Link', 'Boost Post Link', 'Notes',
+    ];
+    const lines = [headers.map(esc).join(',')];
+    db.campaigns.forEach((c, idx) => {
+      lines.push(
+        [
+          idx + 1,
+          c.code,
+          c.name,
+          c.mobileNo,
+          c.email || '',
+          c.teamLeader,
+          c.boostNo,
+          c.boostFrom || '',
+          c.campaignType,
+          c.adType || '',
+          c.billStatus === 'done' ? 'Bill Done' : 'Pending',
+          c.boostDone ? 'Yes' : 'No',
+          c.boostStatus,
+          c.spendUsd,
+          round2((c.spendUsd || 0) * rate),
+          c.budgetCapUsd,
+          c.smsLeads || c.leads || 0,
+          c.resultsRaw || '',
+          c.reach || 0,
+          c.impressions || 0,
+          c.startDate,
+          c.hasNoEndDate ? 'No end date' : c.endDate,
+          c.problem || '',
+          c.solution || '',
+          c.facebookPageLink || '',
+          c.boostPostLink || '',
+          c.notes || '',
+        ]
+          .map(esc)
+          .join(',')
+      );
+    });
+    const filename = `gsh-google-sheet-${new Date().toISOString().slice(0, 10)}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(`\uFEFF${lines.join('\n')}`);
+  });
+
+  app.get('/api/export/drive-backup', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    // Strictly exclude users, sessions, passwordHash, passwordSalt
+    const backup = {
+      format: 'gsh-backup-v1',
+      exportedAt: new Date().toISOString(),
+      exportedBy: req.authUser!.name,
+      settings: db.settings,
+      campaigns: db.campaigns,
+      payments: db.payments,
+      teamLeaders: db.teamLeaders,
+      appointments: db.appointments,
+      calculatorLogs: db.calculatorLogs,
+    };
+    const filename = `gsh-drive-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    appendAudit(db, {
+      actorEmail: req.authUser!.email,
+      actorName: req.authUser!.name,
+      actorRole: req.authUser!.role,
+      module: 'reports',
+      action: 'export',
+      entityId: 'drive-backup',
+      summary: `Exported Google Drive JSON backup (${db.campaigns.length} campaigns).`,
+    });
+    saveDb(db);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(JSON.stringify(backup, null, 2));
+  });
+
+  app.post('/api/export/share-link', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const now = Date.now();
+    const hours = Math.min(168, Math.max(1, Number(req.body?.expiresHours) || 24));
+    const token = crypto.randomBytes(18).toString('base64url');
+    const snapshot: ShareSnapshotPayload = {
+      token,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + hours * 3600 * 1000).toISOString(),
+      createdByName: req.authUser!.name,
+      settings: db.settings,
+      campaigns: db.campaigns,
+      payments: db.payments,
+      teamLeaders: db.teamLeaders,
+      appointments: db.appointments,
+    };
+    const active = (db.shareSnapshots || []).filter(
+      (s) => new Date(s.expiresAt).getTime() > now
+    );
+    active.push(snapshot);
+    db.shareSnapshots = active.slice(-20);
+
+    appendAudit(db, {
+      actorEmail: req.authUser!.email,
+      actorName: req.authUser!.name,
+      actorRole: req.authUser!.role,
+      module: 'reports',
+      action: 'export',
+      entityId: 'share-link',
+      summary: `Created read-only share snapshot link (expires in ${hours}h).`,
+    });
+    saveDb(db);
+
+    const origin = `${req.protocol}://${req.get('host')}`;
+    res.status(201).json({
+      token,
+      url: `${origin}/?snapshot=${encodeURIComponent(token)}`,
+      expiresAt: snapshot.expiresAt,
+    });
+  });
+
+  app.get('/api/export/snapshot/:token', (req, res) => {
+    const token = cleanStr(req.params.token, 120);
+    if (!token) {
+      res.status(400).json({ error: 'Invalid snapshot token.' });
+      return;
+    }
+    const db = getDb();
+    const snap = (db.shareSnapshots || []).find((s) => s.token === token);
+    if (!snap) {
+      res.status(404).json({ error: 'Snapshot link not found or expired.' });
+      return;
+    }
+    if (new Date(snap.expiresAt).getTime() < Date.now()) {
+      res.status(410).json({ error: 'This snapshot link has expired.' });
+      return;
+    }
+    res.json(snap);
   });
 
   app.use('/api', (_req, res) => {

@@ -26,6 +26,10 @@ import {
   AlertTriangle,
   Users,
   Layers,
+  Zap,
+  MessageSquare,
+  PhoneCall,
+  UserPlus,
 } from 'lucide-react';
 import type {
   AdminTab,
@@ -933,48 +937,28 @@ export function DashboardView({
           <h3 className="text-base font-semibold tracking-tight pb-4 border-b border-[#172B24]/7 dark:border-[#23372F]">
             {t.dashboard.quickAccess}
           </h3>
-          <div className="grid grid-cols-2 gap-3 pt-4">
-            <button
-              type="button"
-              onClick={() => onNavigate('problem_log')}
-              className="flex flex-col items-start gap-2 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24] p-4 hover:bg-[#103D2B]/8 transition-colors cursor-pointer text-left"
-            >
-              <AlertTriangle className="h-5 w-5 text-[#D99A22]" strokeWidth={1.8} />
-              <span className="text-sm font-semibold">{t.dashboard.openProblemLog}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('calculator')}
-              className="flex flex-col items-start gap-2 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24] p-4 hover:bg-[#103D2B]/8 transition-colors cursor-pointer text-left"
-            >
-              <Calculator className="h-5 w-5 text-[#16804A] dark:text-emerald-400" strokeWidth={1.8} />
-              <span className="text-sm font-semibold">{t.dashboard.openCalculator}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('payments')}
-              className="flex flex-col items-start gap-2 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24] p-4 hover:bg-[#103D2B]/8 transition-colors cursor-pointer text-left"
-            >
-              <Wallet className="h-5 w-5 text-[#103D2B] dark:text-emerald-400" strokeWidth={1.8} />
-              <span className="text-sm font-semibold">{t.nav.payments}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => (isAdmin ? onOpenAdminTab('reports') : onQuickAddAppointment())}
-              className="flex flex-col items-start gap-2 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24] p-4 hover:bg-[#103D2B]/8 transition-colors cursor-pointer text-left"
-            >
-              {isAdmin ? (
-                <FileDown className="h-5 w-5 text-[#D92332] dark:text-rose-400" strokeWidth={1.8} />
-              ) : (
-                <ShieldCheck className="h-5 w-5 text-[#103D2B] dark:text-emerald-400" strokeWidth={1.8} />
-              )}
-              <span className="text-sm font-semibold">
-                {isAdmin ? t.dashboard.openReports : t.dashboard.openAdmin}
-              </span>
-            </button>
+          <div className="grid grid-cols-2 gap-2.5 pt-4">
+            {[
+              { id: 'team_leaders' as NavSection, label: language === 'bn' ? 'টিম (Team)' : 'Team', Icon: Users, color: 'text-[#103D2B] dark:text-emerald-300' },
+              { id: 'bill_status' as NavSection, label: language === 'bn' ? 'বিল ডান (Bill Done)' : 'Bill Done', Icon: CheckCircle2, color: 'text-[#16804A] dark:text-emerald-400' },
+              { id: 'boost_status' as NavSection, label: language === 'bn' ? 'বুস্ট ডান (Boost Done)' : 'Boost Done', Icon: Zap, color: 'text-[#0284C7] dark:text-sky-400' },
+              { id: 'sms_leads' as NavSection, label: language === 'bn' ? 'SMS / লিডস' : 'SMS/Leads', Icon: MessageSquare, color: 'text-[#7C3AED] dark:text-violet-400' },
+              { id: 'contact_info' as NavSection, label: language === 'bn' ? 'যোগাযোগ তথ্য' : 'Contact Info', Icon: PhoneCall, color: 'text-[#D99A22]' },
+              { id: 'add_member' as NavSection, label: language === 'bn' ? 'নতুন সদস্য (Add Member)' : 'Add Member', Icon: UserPlus, color: 'text-[#D92332] dark:text-rose-400' },
+              { id: 'whole_app_sync' as NavSection, label: language === 'bn' ? 'পুরো অ্যাপ আপডেট (Link Data)' : 'Link Data for Whole App Update', Icon: Layers, color: 'text-[#16804A] dark:text-emerald-300', wide: true },
+            ].map(({ id, label, Icon, color, wide }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onNavigate(id)}
+                className={`flex items-center gap-2.5 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24] p-3.5 hover:bg-[#103D2B]/8 transition-colors cursor-pointer text-left ${
+                  wide ? 'col-span-2' : ''
+                }`}
+              >
+                <Icon className={`h-5 w-5 shrink-0 ${color}`} strokeWidth={1.85} />
+                <span className="text-xs sm:text-sm font-semibold leading-tight">{label}</span>
+              </button>
+            ))}
           </div>
         </div>
       </section>

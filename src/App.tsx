@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AdminTab,
   Appointment,
@@ -11,8 +11,10 @@ import type {
   Language,
   ManagedUser,
   NavSection,
+  NotificationItem,
   OAuthProvidersStatus,
   Payment,
+  ShareSnapshotPayload,
   TeamLeader,
   ThemeMode,
   UserRole,
@@ -44,6 +46,17 @@ import {
 import { OfflineBanner } from './components/OfflineBanner';
 import { ToastStack, type ToastMessage } from './components/Toast';
 import { BoostDoneNotifyModal, type NotifyChannel } from './components/BoostDoneNotifyModal';
+import { BillDoneReceiptModal } from './components/BillDoneReceiptModal';
+import {
+  AddMemberView,
+  BillDoneSummaryView,
+  BillStatusView,
+  BoostStatusView,
+  ContactInfoDirectoryView,
+  SmsLeadsDirectoryView,
+  WholeAppSyncView,
+} from './components/BoostToolsSegments';
+import { exportPdfReport, exportPngSnapshot } from './lib/exportSuite';
 
 type DeleteTarget =
   | { kind: 'campaign'; item: Campaign }
@@ -112,6 +125,15 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [adminRefreshTick, setAdminRefreshTick] = useState(0);
+  const [snapshotToken] = useState<string | null>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('snapshot');
+    } catch {
+      return null;
+    }
+  });
+  const [snapshotData, setSnapshotData] = useState<ShareSnapshotPayload | null>(null);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
 
   const [campaignModal, setCampaignModal] = useState<{ open: boolean; item: Campaign | null }>({
     open: false,
@@ -130,7 +152,9 @@ export default function App() {
     item: null,
   });
   const [receiptPreview, setReceiptPreview] = useState<{ url: string; title: string } | null>(null);
+  const [receiptCampaign, setReceiptCampaign] = useState<Campaign | null>(null);
   const [notifyCampaign, setNotifyCampaign] = useState<Campaign | null>(null);
+  const seenNotifIdsRef = useRef<Set<string> | null>(null);
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
@@ -221,9 +245,115 @@ export default function App() {
     checkAuthMeta();
   }, [checkAuthMeta]);
 
+  // Read-only expiring share link viewer (?snapshot=<token>)
+  useEffect(() => {
+    if (!snapshotToken) return;
+    fetch(`/api/export/snapshot/${encodeURIComponent(snapshotToken)}`)
+      .then(async (res) => {
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errBody.error || 'Snapshot link is invalid or expired.');
+        }
+        return (await res.json()) as ShareSnapshotPayload;
+      })
+      .then((snap) => {
+        setSnapshotData(snap);
+        setSnapshotError(null);
+      })
+      .catch((err) => {
+        setSnapshotError(err instanceof Error ? err.message : 'Unable to load snapshot.');
+      });
+  }, [snapshotToken]);
+
+  // Real-time live sync via authenticated Server-Sent Events (no polling/fake timers)
+  useEffect(() => {
+    if (!currentUser) return;
+    let closed = false;
+    let es: EventSource | null = null;
+    let debounceTimer: number | null = null;
+    let retryTimer: number | null = null;
+    let retryMs = 1500;
+
+    const scheduleRefresh = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        if (!closed) {
+          loadBootstrap();
+          setAdminRefreshTick((n) => n + 1);
+        }
+      }, 280);
+    };
+
+    const connect = () => {
+      if (closed) return;
+      try {
+        es = new EventSource('/api/events', { withCredentials: true });
+        es.addEventListener('connected', () => {
+          retryMs = 1500;
+        });
+        es.addEventListener('data_changed', () => {
+          scheduleRefresh();
+        });
+        es.onerror = () => {
+          es?.close();
+          es = null;
+          if (!closed) {
+            retryTimer = window.setTimeout(connect, retryMs);
+            retryMs = Math.min(15000, retryMs * 1.8);
+          }
+        };
+      } catch {
+        // SSE unsupported fallback: manual refresh remains available
+      }
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      es?.close();
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
+  }, [currentUser, loadBootstrap]);
+
   const isAdmin = currentUser?.role === 'admin';
   const t = getCopy(language);
   const settings = data?.settings || DEFAULT_SETTINGS;
+
+  // Reset seen notifications tracker on user change / sign out
+  useEffect(() => {
+    seenNotifIdsRef.current = null;
+  }, [currentUser?.id]);
+
+  // Alert Admins in real time when a new Bill Done notification arrives
+  useEffect(() => {
+    if (!data?.notifications) return;
+    if (seenNotifIdsRef.current === null) {
+      seenNotifIdsRef.current = new Set(data.notifications.map((n) => n.id));
+      return;
+    }
+    const seen = seenNotifIdsRef.current;
+    for (const n of data.notifications) {
+      if (seen.has(n.id)) continue;
+      seen.add(n.id);
+      if (isAdmin && !n.read && n.id.startsWith('ntf-bill-')) {
+        const alertTitle = language === 'bn' ? n.titleBn : n.title;
+        const alertBody = language === 'bn' ? n.bodyBn : n.body;
+        notify(alertTitle, 'success');
+        if (
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
+          try {
+            new Notification(alertTitle, { body: alertBody });
+          } catch {
+            // ignore OS notification error in restricted iframe contexts
+          }
+        }
+      }
+    }
+  }, [data?.notifications, isAdmin, language, notify]);
 
   const openAdminTab = (tab: AdminTab) => {
     setAdminTab(tab);
@@ -297,17 +427,37 @@ export default function App() {
 
   const toggleCampaignBillStatus = async (campaign: Campaign, nextDone: boolean) => {
     try {
-      await apiRequest(`/api/campaigns/${campaign.id}/bill-status`, {
-        method: 'PATCH',
-        body: JSON.stringify({ billStatus: nextDone ? 'done' : 'pending' }),
-      });
+      const res = await apiRequest<{ campaign: Campaign; notifications?: NotificationItem[] }>(
+        `/api/campaigns/${campaign.id}/bill-status`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ billStatus: nextDone ? 'done' : 'pending' }),
+        }
+      );
+      if (Array.isArray(res.notifications)) {
+        const nextNotifs = res.notifications;
+        // Mark any newly created bill notification from our own action as seen so it doesn't double-toast
+        if (seenNotifIdsRef.current) {
+          nextNotifs.forEach((n) => {
+            if (n.id.startsWith('ntf-bill-')) seenNotifIdsRef.current?.add(n.id);
+          });
+        }
+        setData((prev) => (prev ? { ...prev, notifications: nextNotifs } : prev));
+      }
       const label = language === 'bn' && campaign.nameBn ? campaign.nameBn : campaign.name;
       notify(
-        `${label} ${nextDone ? t.toasts.billDoneToast : t.toasts.billPendingToast}`,
+        nextDone
+          ? language === 'bn'
+            ? `${label} — বিল ডান! অ্যাডমিন নোটিফিকেশন পাঠানো হয়েছে এবং রসিদ প্রস্তুত।`
+            : `${label} — Bill Done! Admin notified & receipt is ready.`
+          : `${label} ${t.toasts.billPendingToast}`,
         'success'
       );
       setAdminRefreshTick((n) => n + 1);
       await loadBootstrap();
+      if (nextDone) {
+        setReceiptCampaign(res.campaign);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : t.app.unableToLoad, 'error');
     }
@@ -501,6 +651,139 @@ export default function App() {
     }
   };
 
+  if (snapshotToken) {
+    const rate = snapshotData?.settings.usdToBdtRate || 145;
+    const totalUsd = snapshotData
+      ? snapshotData.campaigns.reduce((s, c) => s + (c.spendUsd || 0), 0)
+      : 0;
+    const doneList = snapshotData
+      ? snapshotData.campaigns.filter((c) => c.billStatus === 'done')
+      : [];
+    return (
+      <div className="min-h-screen bg-[#F5F7F6] dark:bg-[#0B1411] text-[#172B24] dark:text-[#EDF3F0] p-4 sm:p-8">
+        <div className="max-w-5xl mx-auto space-y-5">
+          <div className="rounded-3xl bg-[#103D2B] text-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <div className="text-xs uppercase tracking-wider text-emerald-200 font-semibold">
+                GSH Read-Only Shared Snapshot
+              </div>
+              <h1 className="text-2xl font-bold mt-1">
+                {snapshotData?.settings.organizationName || 'Gonoshastho Homeo'}
+              </h1>
+              {snapshotData && (
+                <p className="text-xs text-emerald-100/80 mt-1">
+                  Shared by {snapshotData.createdByName} · Expires{' '}
+                  {new Date(snapshotData.expiresAt).toLocaleString()}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {snapshotData && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportPdfReport({
+                        campaigns: snapshotData.campaigns,
+                        payments: snapshotData.payments,
+                        teamLeaders: snapshotData.teamLeaders,
+                        appointments: snapshotData.appointments,
+                        settings: snapshotData.settings,
+                      })
+                    }
+                    className="h-10 px-4 rounded-xl bg-white text-[#103D2B] text-xs font-semibold cursor-pointer"
+                  >
+                    Export PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportPngSnapshot({
+                        campaigns: snapshotData.campaigns,
+                        settings: snapshotData.settings,
+                        teamLeaders: snapshotData.teamLeaders,
+                      })
+                    }
+                    className="h-10 px-4 rounded-xl bg-[#16804A] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Export PNG
+                  </button>
+                </>
+              )}
+              <a
+                href="/"
+                className="inline-flex items-center h-10 px-4 rounded-xl bg-white/15 text-white text-xs font-semibold"
+              >
+                Open App
+              </a>
+            </div>
+          </div>
+
+          {snapshotError ? (
+            <div className="rounded-3xl bg-white dark:bg-[#121E19] p-10 text-center text-sm text-[#D92332]">
+              {snapshotError}
+            </div>
+          ) : !snapshotData ? (
+            <div className="rounded-3xl bg-white dark:bg-[#121E19] p-10 text-center text-sm">
+              Loading snapshot...
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-2xl bg-white dark:bg-[#121E19] p-4">
+                  <div className="text-xs text-[#6B7F77]">Campaigns</div>
+                  <div className="text-2xl font-bold tabular-nums">{snapshotData.campaigns.length}</div>
+                </div>
+                <div className="rounded-2xl bg-white dark:bg-[#121E19] p-4">
+                  <div className="text-xs text-[#6B7F77]">Total Spend</div>
+                  <div className="text-2xl font-bold tabular-nums">${totalUsd.toFixed(2)}</div>
+                  <div className="text-xs text-[#6B7F77]">৳{(totalUsd * rate).toFixed(0)}</div>
+                </div>
+                <div className="rounded-2xl bg-white dark:bg-[#121E19] p-4">
+                  <div className="text-xs text-[#16804A]">Bill Done</div>
+                  <div className="text-2xl font-bold tabular-nums text-[#16804A]">{doneList.length} ✓</div>
+                </div>
+                <div className="rounded-2xl bg-white dark:bg-[#121E19] p-4">
+                  <div className="text-xs text-[#6B7F77]">Team Leaders</div>
+                  <div className="text-2xl font-bold tabular-nums">{snapshotData.teamLeaders.length}</div>
+                </div>
+              </div>
+
+              <div className="rounded-3xl bg-white dark:bg-[#121E19] overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#172B24]/10 text-[#5B6F67]">
+                      <th className="py-3 px-4">#</th>
+                      <th className="py-3 px-4">Campaign</th>
+                      <th className="py-3 px-3">Leader</th>
+                      <th className="py-3 px-3">Status</th>
+                      <th className="py-3 px-3 text-right">USD</th>
+                      <th className="py-3 px-4 text-right">BDT</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#172B24]/6">
+                    {snapshotData.campaigns.map((c, idx) => (
+                      <tr key={c.id} className={c.billStatus === 'done' ? 'bg-[#16804A]/[0.06]' : ''}>
+                        <td className="py-2.5 px-4 tabular-nums">{idx + 1}</td>
+                        <td className="py-2.5 px-4 font-semibold">{c.name}</td>
+                        <td className="py-2.5 px-3">{c.teamLeader || '—'}</td>
+                        <td className="py-2.5 px-3 font-semibold">
+                          {c.billStatus === 'done' ? '✓ Bill Done' : 'Pending'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">${(c.spendUsd || 0).toFixed(2)}</td>
+                        <td className="py-2.5 px-4 text-right tabular-nums">৳{((c.spendUsd || 0) * rate).toFixed(0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   if (checkingAuth) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F5F7F6] dark:bg-[#0B1411]">
@@ -617,6 +900,7 @@ export default function App() {
                 onToggleBoostDone={toggleCampaignBoostDone}
                 onToggleChecklist={toggleCampaignChecklist}
                 onOpenNotifyModal={(item) => setNotifyCampaign(item)}
+                onOpenReceipt={(item) => setReceiptCampaign(item)}
                 onNavigate={setActiveNav}
               />
             )}
@@ -661,6 +945,91 @@ export default function App() {
                 onToggleBillStatus={toggleCampaignBillStatus}
                 onToggleBoostDone={toggleCampaignBoostDone}
                 onOpenNotifyModal={(item) => setNotifyCampaign(item)}
+              />
+            )}
+
+            {activeNav === 'boost_status' && (
+              <BoostStatusView
+                campaigns={data.campaigns}
+                settings={settings}
+                language={language}
+                currencyView={currencyView}
+                isAdmin={isAdmin}
+                onToggleBoostDone={toggleCampaignBoostDone}
+                onOpenNotifyModal={(item) => setNotifyCampaign(item)}
+                onEditCampaign={(item) => setCampaignModal({ open: true, item })}
+              />
+            )}
+
+            {activeNav === 'bill_status' && (
+              <BillStatusView
+                campaigns={data.campaigns}
+                settings={settings}
+                language={language}
+                currencyView={currencyView}
+                isAdmin={isAdmin}
+                onToggleBillStatus={toggleCampaignBillStatus}
+                onOpenReceipt={(item) => setReceiptCampaign(item)}
+              />
+            )}
+
+            {activeNav === 'bill_done_summary' && (
+              <BillDoneSummaryView
+                campaigns={data.campaigns}
+                payments={data.payments}
+                teamLeaders={data.teamLeaders || []}
+                appointments={data.appointments}
+                settings={settings}
+                language={language}
+                currencyView={currencyView}
+                isAdmin={isAdmin}
+                onNotify={notify}
+                onOpenReceipt={(item) => setReceiptCampaign(item)}
+              />
+            )}
+
+            {activeNav === 'whole_app_sync' && (
+              <WholeAppSyncView
+                campaigns={data.campaigns}
+                payments={data.payments}
+                teamLeaders={data.teamLeaders || []}
+                appointments={data.appointments}
+                settings={settings}
+                language={language}
+                isAdmin={isAdmin}
+                onApplied={async () => {
+                  setAdminRefreshTick((n) => n + 1);
+                  await loadBootstrap();
+                }}
+                onNotify={notify}
+              />
+            )}
+
+            {activeNav === 'add_member' && (
+              <AddMemberView
+                language={language}
+                isAdmin={isAdmin}
+                onAddCampaign={() => setCampaignModal({ open: true, item: null })}
+                onAddTeamLeader={() => setTeamLeaderModal({ open: true, item: null })}
+                onCreateUser={createUser}
+                onNotify={notify}
+              />
+            )}
+
+            {activeNav === 'sms_leads' && (
+              <SmsLeadsDirectoryView
+                campaigns={data.campaigns}
+                settings={settings}
+                language={language}
+                currencyView={currencyView}
+              />
+            )}
+
+            {activeNav === 'contact_info' && (
+              <ContactInfoDirectoryView
+                campaigns={data.campaigns}
+                teamLeaders={data.teamLeaders || []}
+                language={language}
               />
             )}
 
@@ -851,6 +1220,19 @@ export default function App() {
         onClose={() => setNotifyCampaign(null)}
         onLogChannel={logBoostDoneNotifyChannel}
         onNotifyToast={notify}
+      />
+
+      <BillDoneReceiptModal
+        campaign={receiptCampaign}
+        payment={
+          receiptCampaign
+            ? data?.payments.find((p) => p.campaignId === receiptCampaign.id) || null
+            : null
+        }
+        settings={settings}
+        language={language}
+        onClose={() => setReceiptCampaign(null)}
+        onNotify={notify}
       />
 
       <OfflineBanner language={language} />

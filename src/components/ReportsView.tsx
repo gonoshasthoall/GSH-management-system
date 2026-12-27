@@ -23,6 +23,7 @@ import type {
 import { getCopy } from '../lib/i18n';
 import { formatBdt, formatUsd, toLocaleDigits } from '../lib/format';
 import { downloadProtectedCsv } from '../lib/api';
+import { ExportBar } from './ExportBar';
 
 interface ReportsViewProps {
   campaigns: Campaign[];
@@ -450,7 +451,18 @@ export function ReportsView({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <ExportBar
+          campaigns={campaigns}
+          payments={payments}
+          teamLeaders={teamLeaders}
+          appointments={appointments}
+          settings={settings}
+          language={language}
+          isAdmin={isAdmin}
+          onNotify={onNotify}
+        />
+
+        <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {exportItems.map((item) => (
             <button
               key={item.key}

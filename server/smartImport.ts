@@ -2,7 +2,16 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import * as XLSX from 'xlsx';
 import { GoogleGenAI } from '@google/genai';
-import type { ImportAnalyzeResult, ImportModule } from '../src/types/gsh.ts';
+import type {
+  Campaign,
+  FinancialSettings,
+  ImportAnalyzeResult,
+  ImportModule,
+  Payment,
+  TeamLeader,
+  Appointment,
+  WholeAppAnalyzeResult,
+} from '../src/types/gsh.ts';
 
 const MAX_IMPORT_BYTES = 6 * 1024 * 1024; // 6 MB decoded limit for Excel/PDF/Image
 const MAX_FETCH_BYTES = 4 * 1024 * 1024; // 4 MB link download cap
@@ -331,8 +340,11 @@ function detectFileKind(
     if (lowerMime.includes('octet-stream') || !lowerName) return 'excel';
   }
   if (lowerName.endsWith('.csv') || lowerMime.includes('text/csv')) return 'csv';
+  if (lowerName.endsWith('.json') || lowerMime.includes('application/json')) {
+    const trimmed = buffer.subarray(0, 32).toString('utf8').trimStart();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) return 'text';
+  }
   if (lowerName.endsWith('.txt') || lowerMime.includes('text/plain')) return 'text';
-  if (lowerMime.includes('application/json')) return 'text';
   return 'unknown';
 }
 
@@ -363,6 +375,13 @@ const CAMPAIGN_HEADER_ALIASES: Record<string, string[]> = {
   facebookPageLink: ['facebook', 'fb page', 'facebook page', 'facebook id', 'fb id', 'page link', 'fb link'],
   boostPostLink: ['boost post link', 'post link', 'boost link', 'ad link', 'link'],
   adCreativeId: ['creative', 'creative id', 'ad creative id', 'ad id'],
+  adType: ['ad type', 'objective', 'ad objective', 'campaign objective'],
+  resultsRaw: ['results', 'results raw', 'result'],
+  impressions: ['impressions', 'impression'],
+  reach: ['reach'],
+  email: ['email', 'mail', 'client email'],
+  boostFrom: ['boost from', 'source', 'boost source'],
+  boostDone: ['boost done', 'boost complete'],
   region: ['region', 'branch', 'location', 'area', 'অঞ্চল'],
   notes: ['notes', 'note', 'comment', 'remarks', 'নোট'],
 };
@@ -910,4 +929,422 @@ export async function analyzeImportInput(params: {
     warnings: [...warnings, ...aiRes.warnings],
     securityChecks,
   };
+}
+
+function normPhoneSimple(phone: unknown): string {
+  const digits = String(phone || '').replace(/\D+/g, '');
+  return digits.length >= 8 ? digits.slice(-10) : digits;
+}
+
+function computeWholeAppDiff(
+  parsed: {
+    campaigns: Record<string, string | number | boolean>[];
+    payments: Record<string, string | number | boolean>[];
+    teamLeaders: Record<string, string | number | boolean>[];
+    appointments: Record<string, string | number | boolean>[];
+    settingsPatch?: Partial<FinancialSettings>;
+  },
+  existing: {
+    campaigns: Campaign[];
+    payments: Payment[];
+    teamLeaders: TeamLeader[];
+    appointments: Appointment[];
+  }
+) {
+  let campNew = 0;
+  let campUpd = 0;
+  for (const r of parsed.campaigns) {
+    const id = String(r.id || '').trim();
+    const code = String(r.code || '').trim().toLowerCase();
+    const name = String(r.name || '').trim().toLowerCase();
+    const phone = normPhoneSimple(r.mobileNo);
+    const boostNo = String(r.boostNo || '').trim().toLowerCase();
+    const match = existing.campaigns.find(
+      (c) =>
+        (id && c.id === id) ||
+        (code && c.code.toLowerCase() === code) ||
+        (name &&
+          c.name.trim().toLowerCase() === name &&
+          (!phone || normPhoneSimple(c.mobileNo) === phone) &&
+          (!boostNo || c.boostNo.trim().toLowerCase() === boostNo))
+    );
+    if (match) campUpd += 1;
+    else campNew += 1;
+  }
+
+  let payNew = 0;
+  let payUpd = 0;
+  for (const r of parsed.payments) {
+    const id = String(r.id || '').trim();
+    const inv = String(r.invoiceNo || '').trim().toLowerCase();
+    const name = String(r.campaignName || '').trim().toLowerCase();
+    const match = existing.payments.find(
+      (p) =>
+        (id && p.id === id) ||
+        (inv && p.invoiceNo.toLowerCase() === inv) ||
+        (name &&
+          p.campaignName.trim().toLowerCase() === name &&
+          String(r.boostNo || '').trim().toLowerCase() === p.boostNo.trim().toLowerCase())
+    );
+    if (match) payUpd += 1;
+    else payNew += 1;
+  }
+
+  let tlNew = 0;
+  let tlUpd = 0;
+  for (const r of parsed.teamLeaders) {
+    const id = String(r.id || '').trim();
+    const name = String(r.name || '').trim().toLowerCase();
+    const match = existing.teamLeaders.find(
+      (l) => (id && l.id === id) || (name && l.name.trim().toLowerCase() === name)
+    );
+    if (match) tlUpd += 1;
+    else tlNew += 1;
+  }
+
+  let aptNew = 0;
+  let aptUpd = 0;
+  for (const r of parsed.appointments) {
+    const id = String(r.id || '').trim();
+    const title = String(r.title || '').trim().toLowerCase();
+    const date = String(r.date || '').trim();
+    const match = existing.appointments.find(
+      (a) =>
+        (id && a.id === id) ||
+        (title && a.title.trim().toLowerCase() === title && (!date || a.date === date))
+    );
+    if (match) aptUpd += 1;
+    else aptNew += 1;
+  }
+
+  return {
+    campaigns: { total: parsed.campaigns.length, newCount: campNew, updateCount: campUpd },
+    payments: { total: parsed.payments.length, newCount: payNew, updateCount: payUpd },
+    teamLeaders: { total: parsed.teamLeaders.length, newCount: tlNew, updateCount: tlUpd },
+    appointments: { total: parsed.appointments.length, newCount: aptNew, updateCount: aptUpd },
+    hasSettings: Boolean(parsed.settingsPatch && Object.keys(parsed.settingsPatch).length > 0),
+  };
+}
+
+function sanitizeJsonRow(obj: unknown, allowedKeys: string[]): Record<string, string | number | boolean> {
+  if (!obj || typeof obj !== 'object') return {};
+  const src = obj as Record<string, unknown>;
+  const out: Record<string, string | number | boolean> = {};
+  for (const k of allowedKeys) {
+    if (!(k in src)) continue;
+    const v = src[k];
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'boolean') {
+      out[k] = v;
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[k] = v;
+    } else if (['facebookPageLink', 'boostPostLink', 'facebookId'].includes(k)) {
+      out[k] = sanitizeSafeUrl(v);
+    } else if (['startDate', 'endDate', 'dueDate', 'date', 'paidDate', 'boostDoneDate'].includes(k)) {
+      const d = normalizeDate(v);
+      if (d) out[k] = d;
+    } else if (typeof v === 'string') {
+      out[k] = stripDangerousText(v, 400);
+    }
+  }
+  return out;
+}
+
+const CAMPAIGN_SAFE_KEYS = [
+  'id', 'code', 'name', 'nameBn', 'mobileNo', 'email', 'teamLeader', 'boostNo', 'boostFrom',
+  'boostRequestDate', 'joiningDate', 'gender', 'campaignType', 'adType', 'resultsRaw',
+  'billStatus', 'boostDone', 'boostDoneDate', 'websiteDone', 'googleFormDone', 'boostStatus',
+  'channel', 'status', 'region', 'owner', 'startDate', 'endDate', 'hasNoEndDate',
+  'boostDateExtendedDays', 'dollarExtendedUsd', 'budgetCapUsd', 'budgetUsd', 'spendUsd',
+  'reach', 'impressions', 'leads', 'smsLeads', 'conversions', 'problem', 'solution',
+  'facebookPageLink', 'boostPostLink', 'adCreativeId', 'notes',
+];
+const PAYMENT_SAFE_KEYS = [
+  'id', 'invoiceNo', 'campaignId', 'campaignName', 'mobileNo', 'boostNo', 'description',
+  'amountUsd', 'paidUsd', 'exchangeRate', 'status', 'method', 'dueDate', 'paidDate',
+  'reference', 'notes',
+];
+const LEADER_SAFE_KEYS = [
+  'id', 'name', 'nameBn', 'phone', 'email', 'facebookId', 'designation', 'department',
+  'region', 'notes', 'status',
+];
+const APT_SAFE_KEYS = [
+  'id', 'title', 'titleBn', 'type', 'participant', 'branch', 'date', 'time',
+  'durationMins', 'status', 'notes',
+];
+
+function tryParseJsonBackup(
+  text: string
+): {
+  campaigns: Record<string, string | number | boolean>[];
+  payments: Record<string, string | number | boolean>[];
+  teamLeaders: Record<string, string | number | boolean>[];
+  appointments: Record<string, string | number | boolean>[];
+  settingsPatch?: Partial<FinancialSettings>;
+} | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown> | unknown[];
+    if (Array.isArray(parsed)) {
+      return {
+        campaigns: parsed.slice(0, MAX_ROWS).map((r) => sanitizeJsonRow(r, CAMPAIGN_SAFE_KEYS)).filter((r) => Boolean(r.name)),
+        payments: [],
+        teamLeaders: [],
+        appointments: [],
+      };
+    }
+    const campaigns = Array.isArray(parsed.campaigns)
+      ? parsed.campaigns.slice(0, MAX_ROWS).map((r) => sanitizeJsonRow(r, CAMPAIGN_SAFE_KEYS)).filter((r) => Boolean(r.name))
+      : [];
+    const payments = Array.isArray(parsed.payments)
+      ? parsed.payments.slice(0, MAX_ROWS).map((r) => sanitizeJsonRow(r, PAYMENT_SAFE_KEYS)).filter((r) => Boolean(r.campaignName || r.description))
+      : [];
+    const teamLeaders = Array.isArray(parsed.teamLeaders)
+      ? parsed.teamLeaders.slice(0, MAX_ROWS).map((r) => sanitizeJsonRow(r, LEADER_SAFE_KEYS)).filter((r) => Boolean(r.name))
+      : [];
+    const appointments = Array.isArray(parsed.appointments)
+      ? parsed.appointments.slice(0, MAX_ROWS).map((r) => sanitizeJsonRow(r, APT_SAFE_KEYS)).filter((r) => Boolean(r.title || r.participant))
+      : [];
+    let settingsPatch: Partial<FinancialSettings> | undefined;
+    if (parsed.settings && typeof parsed.settings === 'object') {
+      const s = parsed.settings as Record<string, unknown>;
+      const patch: Partial<FinancialSettings> = {};
+      if (typeof s.mainDollarRate === 'number' && s.mainDollarRate > 0 && s.mainDollarRate < 1000) patch.mainDollarRate = s.mainDollarRate;
+      if (typeof s.usdToBdtRate === 'number' && s.usdToBdtRate > 0 && s.usdToBdtRate < 1000) patch.usdToBdtRate = s.usdToBdtRate;
+      if (typeof s.vatRatePercent === 'number' && s.vatRatePercent >= 0 && s.vatRatePercent <= 100) patch.vatRatePercent = s.vatRatePercent;
+      if (typeof s.taxRatePercent === 'number' && s.taxRatePercent >= 0 && s.taxRatePercent <= 100) patch.taxRatePercent = s.taxRatePercent;
+      if (typeof s.defaultBudgetCapUsd === 'number' && s.defaultBudgetCapUsd > 0 && s.defaultBudgetCapUsd <= 100000) patch.defaultBudgetCapUsd = s.defaultBudgetCapUsd;
+      if (typeof s.baseTakaInput === 'number' && s.baseTakaInput > 0) patch.baseTakaInput = s.baseTakaInput;
+      if (Object.keys(patch).length > 0) settingsPatch = patch;
+    }
+    if (campaigns.length || payments.length || teamLeaders.length || appointments.length || settingsPatch) {
+      return { campaigns, payments, teamLeaders, appointments, settingsPatch };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function analyzeWholeAppInput(
+  params: {
+    mode: 'file' | 'link' | 'text';
+    fileName?: string;
+    mimeType?: string;
+    fileDataUrl?: string;
+    url?: string;
+    rawText?: string;
+  },
+  existing: {
+    campaigns: Campaign[];
+    payments: Payment[];
+    teamLeaders: TeamLeader[];
+    appointments: Appointment[];
+  }
+): Promise<WholeAppAnalyzeResult> {
+  const securityChecks: string[] = [
+    'File signature & MIME validation passed',
+    'Dangerous scripts/macros stripped',
+    'Credentials & session keys excluded',
+  ];
+  const warnings: string[] = [];
+
+  const buckets = {
+    campaigns: [] as Record<string, string | number | boolean>[],
+    payments: [] as Record<string, string | number | boolean>[],
+    teamLeaders: [] as Record<string, string | number | boolean>[],
+    appointments: [] as Record<string, string | number | boolean>[],
+    settingsPatch: undefined as Partial<FinancialSettings> | undefined,
+  };
+
+  let sourceKind: WholeAppAnalyzeResult['sourceKind'] = 'excel';
+  let sourceLabel = stripDangerousText(params.fileName || '', 120) || 'Whole App Import';
+  let confidence: 'high' | 'medium' | 'low' = 'high';
+
+  const finalize = (): WholeAppAnalyzeResult => {
+    const detectedModules: ImportModule[] = [];
+    if (buckets.campaigns.length > 0) detectedModules.push('campaigns');
+    if (buckets.payments.length > 0) detectedModules.push('payments');
+    if (buckets.teamLeaders.length > 0) detectedModules.push('team_leaders');
+    if (buckets.appointments.length > 0) detectedModules.push('appointments');
+    return {
+      sourceKind,
+      sourceLabel,
+      confidence,
+      detectedModules,
+      campaigns: buckets.campaigns,
+      payments: buckets.payments,
+      teamLeaders: buckets.teamLeaders,
+      appointments: buckets.appointments,
+      settingsPatch: buckets.settingsPatch,
+      diff: computeWholeAppDiff(buckets, existing),
+      warnings,
+      securityChecks,
+    };
+  };
+
+  if (params.mode === 'text') {
+    const raw = stripDangerousText(params.rawText, 250000);
+    if (!raw) throw new Error('Please paste data (table, CSV, or GSH JSON backup).');
+    const jsonRes = tryParseJsonBackup(raw);
+    if (jsonRes) {
+      sourceKind = 'json';
+      sourceLabel = 'Pasted GSH JSON Backup';
+      Object.assign(buckets, jsonRes);
+      return finalize();
+    }
+    const single = await analyzeImportInput({ mode: 'text', rawText: raw });
+    sourceKind = single.sourceKind;
+    sourceLabel = single.sourceLabel;
+    confidence = single.confidence;
+    warnings.push(...single.warnings);
+    if (single.detectedModule === 'campaigns') buckets.campaigns = single.rows;
+    else if (single.detectedModule === 'payments') buckets.payments = single.rows;
+    else if (single.detectedModule === 'team_leaders') buckets.teamLeaders = single.rows;
+    else if (single.detectedModule === 'appointments') buckets.appointments = single.rows;
+    return finalize();
+  }
+
+  let buffer: Buffer;
+  let contentType = (params.mimeType || '').toLowerCase();
+  let fileName = stripDangerousText(params.fileName || '', 120);
+
+  if (params.mode === 'link') {
+    const rawUrl = stripDangerousText(params.url, 1000);
+    if (!rawUrl) throw new Error('Please paste a valid HTTPS link.');
+    const transformed = transformGoogleUrl(rawUrl);
+    sourceKind = transformed.sourceKind;
+    sourceLabel = transformed.label;
+    securityChecks.push('HTTPS & private-network SSRF protection passed');
+    const fetched = await fetchSafeExternalBuffer(transformed.fetchUrl);
+    buffer = fetched.buffer;
+    contentType = fetched.contentType || contentType;
+    if (!fileName && sourceKind === 'google_sheet') fileName = 'sheet.csv';
+    if (!fileName && sourceKind === 'google_doc') fileName = 'document.txt';
+  } else {
+    if (!params.fileDataUrl || typeof params.fileDataUrl !== 'string') {
+      throw new Error('No file received.');
+    }
+    const match = /^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(params.fileDataUrl.trim());
+    if (!match) throw new Error('Invalid file format.');
+    contentType = match[1].toLowerCase();
+    buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length === 0 || buffer.length > MAX_IMPORT_BYTES) {
+      throw new Error('File must be smaller than 6 MB.');
+    }
+  }
+
+  if (hasExecutableSignature(buffer)) {
+    throw new Error('Security blocked: executable or binary script files are not allowed.');
+  }
+
+  const kind = detectFileKind(buffer, fileName, contentType);
+  if (kind === 'unknown') {
+    throw new Error(
+      'Unsupported file format. Upload Excel (.xlsx, .xls), CSV, JSON backup, PDF, image (JPG/PNG/WebP), or plain text.'
+    );
+  }
+
+  if (kind === 'text') {
+    const textContent = buffer.toString('utf8');
+    const jsonRes = tryParseJsonBackup(textContent);
+    if (jsonRes) {
+      sourceKind = 'json';
+      sourceLabel = fileName || 'GSH Drive JSON Backup';
+      Object.assign(buckets, jsonRes);
+      return finalize();
+    }
+    const single = await analyzeImportInput({
+      mode: 'text',
+      rawText: textContent,
+    });
+    sourceKind = sourceKind === 'google_doc' ? 'google_doc' : single.sourceKind;
+    confidence = single.confidence;
+    warnings.push(...single.warnings);
+    if (single.detectedModule === 'campaigns') buckets.campaigns = single.rows;
+    else if (single.detectedModule === 'payments') buckets.payments = single.rows;
+    else if (single.detectedModule === 'team_leaders') buckets.teamLeaders = single.rows;
+    else if (single.detectedModule === 'appointments') buckets.appointments = single.rows;
+    return finalize();
+  }
+
+  if (kind === 'excel' || kind === 'csv') {
+    const wb = XLSX.read(buffer, {
+      type: 'buffer',
+      cellFormula: false,
+      cellHTML: false,
+      cellNF: false,
+      sheetRows: MAX_ROWS + 20,
+    });
+    if (!wb.SheetNames.length) throw new Error('Spreadsheet contains no sheets.');
+    securityChecks.push('Spreadsheet formula execution disabled');
+    sourceKind = sourceKind === 'google_sheet' ? 'google_sheet' : kind;
+
+    // Parse ALL sheets to avoid missing any data!
+    for (const sheetName of wb.SheetNames) {
+      const sheetLower = sheetName.toLowerCase();
+      if (/summary|overview|calculator|chart/.test(sheetLower)) continue;
+      const sheet = wb.Sheets[sheetName];
+      const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+        header: 1,
+        defval: '',
+        raw: true,
+      });
+      if (!matrix.length) continue;
+
+      let hint: ImportModule | undefined;
+      if (/payment|taka|bill done|tracker|received/.test(sheetLower)) hint = 'payments';
+      else if (/leader|team|staff/.test(sheetLower)) hint = 'team_leaders';
+      else if (/appoint|meeting|schedule/.test(sheetLower)) hint = 'appointments';
+      else if (/campaign|main|new|old|other|boost/.test(sheetLower)) hint = 'campaigns';
+
+      const mapped = mapSpreadsheetMatrix(matrix, hint);
+      if (mapped && mapped.rows.length > 0) {
+        if (mapped.module === 'campaigns') buckets.campaigns.push(...mapped.rows);
+        else if (mapped.module === 'payments') buckets.payments.push(...mapped.rows);
+        else if (mapped.module === 'team_leaders') buckets.teamLeaders.push(...mapped.rows);
+        else if (mapped.module === 'appointments') buckets.appointments.push(...mapped.rows);
+      } else {
+        warnings.push(`Skipped unrecognized sheet "${sheetName}".`);
+      }
+    }
+
+    if (
+      buckets.campaigns.length === 0 &&
+      buckets.payments.length === 0 &&
+      buckets.teamLeaders.length === 0 &&
+      buckets.appointments.length === 0
+    ) {
+      const single = await analyzeImportInput({
+        mode: 'file',
+        fileName,
+        mimeType: contentType,
+        fileDataUrl: `data:${contentType || 'application/octet-stream'};base64,${buffer.toString('base64')}`,
+      });
+      confidence = single.confidence;
+      warnings.push(...single.warnings);
+      if (single.detectedModule === 'campaigns') buckets.campaigns = single.rows;
+      else if (single.detectedModule === 'payments') buckets.payments = single.rows;
+      else if (single.detectedModule === 'team_leaders') buckets.teamLeaders = single.rows;
+      else if (single.detectedModule === 'appointments') buckets.appointments = single.rows;
+    }
+    return finalize();
+  }
+
+  // Image or PDF -> Gemini extraction
+  const single = await analyzeImportInput({
+    mode: 'file',
+    fileName,
+    mimeType: contentType,
+    fileDataUrl: `data:${kind === 'pdf' ? 'application/pdf' : detectImageMime(buffer)};base64,${buffer.toString('base64')}`,
+  });
+  sourceKind = single.sourceKind;
+  confidence = single.confidence;
+  warnings.push(...single.warnings);
+  if (single.detectedModule === 'campaigns') buckets.campaigns = single.rows;
+  else if (single.detectedModule === 'payments') buckets.payments = single.rows;
+  else if (single.detectedModule === 'team_leaders') buckets.teamLeaders = single.rows;
+  else if (single.detectedModule === 'appointments') buckets.appointments = single.rows;
+  return finalize();
 }

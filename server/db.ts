@@ -14,6 +14,7 @@ import type {
   MonthlyMetric,
   NotificationItem,
   Payment,
+  ShareSnapshotPayload,
   TeamLeader,
 } from '../src/types/gsh.ts';
 import { DEFAULT_CURRENCY_RATES } from '../src/lib/currencies.ts';
@@ -47,10 +48,12 @@ export interface GshDatabase {
   monthlyMetrics: MonthlyMetric[];
   auditLogs: AuditLog[];
   notifications: NotificationItem[];
+  shareSnapshots?: ShareSnapshotPayload[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_PATH = path.resolve(DATA_DIR, 'gsh-db.json');
+const BACKUPS_DIR = path.resolve(DATA_DIR, 'backups');
 
 export function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
   const salt = existingSalt || crypto.randomBytes(16).toString('hex');
@@ -1235,6 +1238,7 @@ function normalizeDb(raw: Partial<GshDatabase>): GshDatabase {
     monthlyMetrics: Array.isArray(raw.monthlyMetrics) ? raw.monthlyMetrics : seed.monthlyMetrics,
     auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : seed.auditLogs,
     notifications: Array.isArray(raw.notifications) ? raw.notifications : seed.notifications,
+    shareSnapshots: Array.isArray(raw.shareSnapshots) ? raw.shareSnapshots : [],
   };
 }
 
@@ -1289,4 +1293,32 @@ export function appendAudit(
     db.auditLogs = db.auditLogs.slice(0, 2000);
   }
   return record;
+}
+
+export function createBackupSnapshot(db: GshDatabase, reason: string): string {
+  ensureDataDir();
+  if (!fs.existsSync(BACKUPS_DIR)) {
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const safeReason = reason.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'backup';
+  const filename = `gsh-${safeReason}-${stamp}.json`;
+  const target = path.resolve(BACKUPS_DIR, filename);
+  if (!target.startsWith(BACKUPS_DIR + path.sep)) {
+    throw new Error('Invalid backup path.');
+  }
+  // Never write credentials/sessions into portable backup snapshots
+  const sanitized = {
+    format: 'gsh-backup-v1',
+    createdAt: new Date().toISOString(),
+    reason,
+    campaigns: db.campaigns,
+    payments: db.payments,
+    teamLeaders: db.teamLeaders,
+    appointments: db.appointments,
+    calculatorLogs: db.calculatorLogs,
+    settings: db.settings,
+  };
+  fs.writeFileSync(target, JSON.stringify(sanitized, null, 2), 'utf-8');
+  return filename;
 }

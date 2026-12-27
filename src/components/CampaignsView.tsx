@@ -16,6 +16,7 @@ import {
   Bell,
   Mail,
   Layers,
+  Receipt,
 } from 'lucide-react';
 import type {
   BoostUpdateStatus,
@@ -64,6 +65,7 @@ interface CampaignsViewProps {
     nextVal: boolean
   ) => void;
   onOpenNotifyModal: (campaign: Campaign) => void;
+  onOpenReceipt?: (campaign: Campaign) => void;
   onNavigate?: (nav: NavSection) => void;
 }
 
@@ -92,6 +94,7 @@ export function CampaignsView({
   onToggleBoostDone,
   onToggleChecklist,
   onOpenNotifyModal,
+  onOpenReceipt,
   onNavigate,
 }: CampaignsViewProps) {
   const t = getCopy(language);
@@ -705,7 +708,7 @@ export function CampaignsView({
                                       : 'text-[#B57B0E] dark:text-amber-300'
                                   }`}
                                 >
-                                  {isBillDone ? b.billDone : b.billPending}
+                                  {isBillDone ? (language === 'bn' ? '✓ বিল ডান (Bill Done)' : '✓ Bill Done') : b.billPending}
                                 </span>
                               </label>
                             ) : (
@@ -716,7 +719,7 @@ export function CampaignsView({
                                     : 'text-[#B57B0E] dark:text-amber-300'
                                 }`}
                               >
-                                {isBillDone ? `✓ ${b.billDone}` : `□ ${b.billPending}`}
+                                {isBillDone ? (language === 'bn' ? '✓ বিল ডান (Bill Done)' : '✓ Bill Done') : b.billPending}
                               </span>
                             )}
                           </td>
@@ -814,6 +817,17 @@ export function CampaignsView({
                             onClick={(e) => e.stopPropagation()}
                           >
                             <div className="inline-flex items-center gap-0.5">
+                              {isBillDone && onOpenReceipt && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenReceipt(c)}
+                                  title={language === 'bn' ? 'বিল রসিদ ডাউনলোড' : 'Download Receipt'}
+                                  aria-label={language === 'bn' ? 'রসিদ ডাউনলোড' : 'Download Receipt'}
+                                  className="p-1.5 rounded-lg text-[#16804A] dark:text-emerald-300 hover:bg-[#16804A]/15 cursor-pointer"
+                                >
+                                  <Receipt className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               {isAdmin && (
                                 <>
                                   <button
@@ -951,7 +965,7 @@ export function CampaignsView({
                               />
                             ) : (
                               <span className={`text-xs font-semibold ${isBillDone ? 'text-[#16804A]' : 'text-[#B57B0E]'}`}>
-                                {isBillDone ? `✓ ${b.billDone}` : `□ ${b.billPending}`}
+                                {isBillDone ? (language === 'bn' ? '✓ বিল ডান (Bill Done)' : '✓ Bill Done') : b.billPending}
                               </span>
                             )}
                           </td>
@@ -969,24 +983,37 @@ export function CampaignsView({
                             className="py-3.5 px-5 text-right"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            {isAdmin && (
-                              <div className="inline-flex items-center gap-1">
+                            <div className="inline-flex items-center gap-1">
+                              {isBillDone && onOpenReceipt && (
                                 <button
                                   type="button"
-                                  onClick={() => onEdit(c)}
-                                  className="p-2 rounded-lg text-[#103D2B] dark:text-emerald-300 hover:bg-[#103D2B]/10 cursor-pointer"
+                                  onClick={() => onOpenReceipt(c)}
+                                  title={language === 'bn' ? 'বিল রসিদ ডাউনলোড' : 'Download Receipt'}
+                                  aria-label={language === 'bn' ? 'রসিদ ডাউনলোড' : 'Download Receipt'}
+                                  className="p-2 rounded-lg text-[#16804A] dark:text-emerald-300 hover:bg-[#16804A]/15 cursor-pointer"
                                 >
-                                  <Edit3 className="h-4 w-4" />
+                                  <Receipt className="h-4 w-4" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onDelete(c)}
-                                  className="p-2 rounded-lg text-[#D92332] hover:bg-[#D92332]/10 cursor-pointer"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              </div>
-                            )}
+                              )}
+                              {isAdmin && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => onEdit(c)}
+                                    className="p-2 rounded-lg text-[#103D2B] dark:text-emerald-300 hover:bg-[#103D2B]/10 cursor-pointer"
+                                  >
+                                    <Edit3 className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDelete(c)}
+                                    className="p-2 rounded-lg text-[#D92332] hover:bg-[#D92332]/10 cursor-pointer"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1086,13 +1113,23 @@ export function CampaignsView({
                             className="h-4 w-4 accent-[#16804A]"
                           />
                           <span className="font-semibold text-[#103D2B] dark:text-emerald-200 text-[11px]">
-                            {isBillDone ? b.billDone : b.billPending}
+                            {isBillDone ? (language === 'bn' ? '✓ বিল ডান (Bill Done)' : '✓ Bill Done') : b.billPending}
                           </span>
                         </label>
                       ) : (
                         <span className="font-semibold text-[#103D2B] dark:text-emerald-200 text-[11px]">
-                          {isBillDone ? `✓ ${b.billDone}` : `□ ${b.billPending}`}
+                          {isBillDone ? (language === 'bn' ? '✓ বিল ডান (Bill Done)' : '✓ Bill Done') : b.billPending}
                         </span>
+                      )}
+                      {isBillDone && onOpenReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenReceipt(c)}
+                          aria-label={language === 'bn' ? 'রসিদ ডাউনলোড' : 'Download Receipt'}
+                          className="p-1 rounded-md text-[#16804A] dark:text-emerald-300 hover:bg-[#16804A]/15"
+                        >
+                          <Receipt className="h-3.5 w-3.5" />
+                        </button>
                       )}
                     </div>
                   </div>
@@ -1211,22 +1248,34 @@ export function CampaignsView({
                     </div>
 
                     <div
-                      className={`rounded-2xl px-4 py-3 border flex items-center justify-between ${
+                      className={`rounded-2xl px-4 py-3 border space-y-2 ${
                         activeDetail.billStatus === 'done'
                           ? 'bg-[#16804A]/10 border-[#16804A]/25'
                           : 'bg-[#D99A22]/10 border-[#D99A22]/25'
                       }`}
                     >
-                      <span className="text-xs font-semibold">
-                        {b.billStatus}: {activeDetail.billStatus === 'done' ? `✓ ${b.billDone}` : `□ ${b.billPending}`}
-                      </span>
-                      {isAdmin && (
-                        <input
-                          type="checkbox"
-                          checked={activeDetail.billStatus === 'done'}
-                          onChange={(e) => onToggleBillStatus(activeDetail, e.target.checked)}
-                          className="h-4.5 w-4.5 rounded accent-[#16804A] cursor-pointer"
-                        />
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold">
+                          {b.billStatus}: {activeDetail.billStatus === 'done' ? (language === 'bn' ? '✓ বিল ডান (Bill Done)' : '✓ Bill Done') : b.billPending}
+                        </span>
+                        {isAdmin && (
+                          <input
+                            type="checkbox"
+                            checked={activeDetail.billStatus === 'done'}
+                            onChange={(e) => onToggleBillStatus(activeDetail, e.target.checked)}
+                            className="h-4.5 w-4.5 rounded accent-[#16804A] cursor-pointer"
+                          />
+                        )}
+                      </div>
+                      {activeDetail.billStatus === 'done' && onOpenReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenReceipt(activeDetail)}
+                          className="w-full h-8 rounded-lg bg-[#103D2B] dark:bg-[#16804A] text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Receipt className="h-3.5 w-3.5" />
+                          {language === 'bn' ? 'রসিদ ডাউনলোড' : 'Download Receipt'}
+                        </button>
                       )}
                     </div>
                   </div>
