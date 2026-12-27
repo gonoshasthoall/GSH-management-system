@@ -82,9 +82,9 @@ export function LoginGate({
 
   const t = getCopy(language);
   const bn = language === 'bn';
-  const isSetup = needsAdminSetup && !envPasscodeConfigured;
-  const isSignUp = !isSetup && authMode === 'signup';
-  const isNameRequired = isSetup || isSignUp;
+  const isFirstSetup = needsAdminSetup && !envPasscodeConfigured;
+  const isSignUp = authMode === 'signup';
+  const isNameRequired = isSignUp;
 
   const stopPolling = () => {
     if (pollRef.current !== null) {
@@ -170,14 +170,8 @@ export function LoginGate({
     setError(null);
     setSubmitting(true);
     try {
-      const endpoint = isSetup
-        ? '/api/auth/setup-admin'
-        : isSignUp
-        ? '/api/auth/signup'
-        : '/api/auth/login';
-      const body = isSetup
-        ? { name, email: identifier, password, rememberMe }
-        : isSignUp
+      const endpoint = isSignUp ? '/api/auth/signup' : '/api/auth/login';
+      const body = isSignUp
         ? {
             name: name.trim(),
             email: identifier.trim(),
@@ -279,18 +273,14 @@ export function LoginGate({
           <div className="lg:col-span-7 p-7 sm:p-10 flex flex-col justify-center">
             <div>
               <h2 className="text-xl sm:text-2xl font-semibold tracking-tight">
-                {isSetup
-                  ? t.loginGate.setupTitle
-                  : isSignUp
+                {isSignUp
                   ? bn
                     ? 'নতুন অ্যাকাউন্ট তৈরি করুন (Sign Up)'
                     : 'Create Account (Sign Up)'
                   : t.loginGate.title}
               </h2>
               <p className="mt-2 text-sm text-[#5B6F67] dark:text-[#9EB3AA] leading-relaxed">
-                {isSetup
-                  ? t.loginGate.setupSubtitle
-                  : isSignUp
+                {isSignUp
                   ? bn
                     ? 'তথ্য দিন — ডাটা যাচাই করে স্বয়ংক্রিয়ভাবে Admin বা Member হিসেবে লগ ইন হয়ে যাবে।'
                     : 'Register once — your role (Admin or Member) is auto-detected from app data and signed in immediately.'
@@ -298,42 +288,40 @@ export function LoginGate({
               </p>
             </div>
 
-            {/* Sign In / Sign Up Mode Switcher */}
-            {!isSetup && (
-              <div className="mt-5 inline-flex p-1 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24] border border-[#172B24]/8 dark:border-[#23372F] w-full sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('signin');
-                    setError(null);
-                  }}
-                  className={`flex-1 sm:flex-none h-9 px-5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
-                    authMode === 'signin'
-                      ? 'bg-[#103D2B] text-white dark:bg-[#16804A]'
-                      : 'text-[#4A5E56] dark:text-[#B6C7BF]'
-                  }`}
-                >
-                  {bn ? 'সাইন ইন (Sign In)' : 'Sign In'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('signup');
-                    setError(null);
-                  }}
-                  className={`flex-1 sm:flex-none h-9 px-5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
-                    authMode === 'signup'
-                      ? 'bg-[#103D2B] text-white dark:bg-[#16804A]'
-                      : 'text-[#4A5E56] dark:text-[#B6C7BF]'
-                  }`}
-                >
-                  {bn ? 'সাইন আপ (Sign Up)' : 'Sign Up'}
-                </button>
-              </div>
-            )}
+            {/* Sign In / Sign Up Mode Switcher (always visible) */}
+            <div className="mt-5 grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24] border border-[#172B24]/8 dark:border-[#23372F] w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('signin');
+                  setError(null);
+                }}
+                className={`h-9 px-4 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                  authMode === 'signin'
+                    ? 'bg-[#103D2B] text-white dark:bg-[#16804A]'
+                    : 'text-[#4A5E56] dark:text-[#B6C7BF]'
+                }`}
+              >
+                {bn ? 'সাইন ইন (Sign In)' : 'Sign In'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('signup');
+                  setError(null);
+                }}
+                className={`h-9 px-4 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                  authMode === 'signup'
+                    ? 'bg-[#103D2B] text-white dark:bg-[#16804A]'
+                    : 'text-[#4A5E56] dark:text-[#B6C7BF]'
+                }`}
+              >
+                {bn ? 'সাইন আপ (Sign Up)' : 'Sign Up'}
+              </button>
+            </div>
 
-            {/* Separate Admin / Member Login Tabs (Sign In mode only) */}
-            {!isSetup && !isSignUp && (
+            {/* Separate Admin / Member Login Tabs (Sign In mode) */}
+            {!isSignUp && (
               <div className="mt-4 grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -393,14 +381,14 @@ export function LoginGate({
 
               <label className="block space-y-1.5 text-xs font-medium">
                 <span className="text-[#4A5E56] dark:text-[#A5B8B0]">
-                  {isSetup || isSignUp ? t.modals.email : t.loginGate.identifierLabel}
+                  {isSignUp ? t.modals.email : t.loginGate.identifierLabel}
                 </span>
                 <input
-                  type={isSetup || isSignUp ? 'email' : 'text'}
-                  required={isSetup || isSignUp || !envPasscodeConfigured}
+                  type={isSignUp ? 'email' : 'text'}
+                  required={isSignUp || !envPasscodeConfigured}
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder={isSetup || isSignUp ? 'name@gshomeo.org' : t.loginGate.identifierPlaceholder}
+                  placeholder={isSignUp ? 'name@gshomeo.org' : t.loginGate.identifierPlaceholder}
                   autoComplete="username"
                   className="w-full h-11 px-3.5 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] text-sm outline-none border border-transparent focus:border-[#16804A]"
                 />
@@ -483,18 +471,18 @@ export function LoginGate({
 
               <div className="space-y-1.5 text-xs font-medium">
                 <label htmlFor="gsh-login-password" className="block text-[#4A5E56] dark:text-[#A5B8B0]">
-                  {envPasscodeConfigured && !isSetup && !isSignUp ? t.modals.passcodeLabel : t.modals.password}
+                  {envPasscodeConfigured && !isSignUp ? t.modals.passcodeLabel : t.modals.password}
                 </label>
                 <div className="relative">
                   <input
                     id="gsh-login-password"
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={isSetup || isSignUp ? 8 : 1}
+                    minLength={isSignUp ? 8 : 1}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={isSetup || isSignUp ? t.modals.passwordMinPlaceholder : '••••••••'}
-                    autoComplete={isSetup || isSignUp ? 'new-password' : 'current-password'}
+                    placeholder={isSignUp ? t.modals.passwordMinPlaceholder : '••••••••'}
+                    autoComplete={isSignUp ? 'new-password' : 'current-password'}
                     className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] text-sm outline-none border border-transparent focus:border-[#16804A]"
                   />
                   <button
@@ -511,7 +499,11 @@ export function LoginGate({
               {isSignUp && (
                 <div className="rounded-xl bg-[#16804A]/8 border border-[#16804A]/20 px-3.5 py-2.5 text-[11px] text-[#103D2B] dark:text-emerald-200 leading-relaxed">
                   {bn
-                    ? 'ডাটার ভিত্তিতে ভূমিকা স্বয়ংক্রিয়ভাবে নির্ধারিত হবে এবং অ্যাকাউন্ট তৈরির সাথে সাথেই অটো সাইন ইন হবে।'
+                    ? isFirstSetup
+                      ? 'প্রথম অ্যাকাউন্টটি স্বয়ংক্রিয়ভাবে Admin হিসেবে তৈরি হবে এবং সাথে সাথেই অটো সাইন ইন হবে।'
+                      : 'ডাটার ভিত্তিতে ভূমিকা স্বয়ংক্রিয়ভাবে নির্ধারিত হবে এবং অ্যাকাউন্ট তৈরির সাথে সাথেই অটো সাইন ইন হবে।'
+                    : isFirstSetup
+                    ? 'The first account automatically receives Admin access and signs in immediately.'
                     : 'Your role (Admin or Member) is automatically assigned from server records and signed in immediately.'}
                 </div>
               )}
@@ -534,8 +526,6 @@ export function LoginGate({
                 {isSignUp ? <UserPlus className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
                 {submitting
                   ? t.modals.verifying
-                  : isSetup
-                  ? t.modals.claimAdminBtn
                   : isSignUp
                   ? bn
                     ? 'সাইন আপ ও অটো সাইন ইন'
@@ -550,7 +540,7 @@ export function LoginGate({
               </button>
             </form>
 
-            {!isSetup && !isSignUp && (
+            {!isSignUp && (
               <div className="mt-6 space-y-3">
                 <div className="flex items-center gap-3">
                   <div className="h-px flex-1 bg-[#172B24]/10 dark:bg-[#23372F]" />

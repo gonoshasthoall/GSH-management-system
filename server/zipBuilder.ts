@@ -204,37 +204,37 @@ const CAPACITOR_CONFIG_JSON = JSON.stringify(
 
 const ANDROID_APK_README = `# Android .APK Build Guide — GSH Management System
 
-This project includes \`capacitor.config.json\` and full PWA assets (\`pwa-192x192.png\`, \`pwa-512x512.png\`, \`pwa-maskable-512x512.png\`) so you can build an Android \`.apk\` cleanly.
+This project includes \`capacitor.config.json\` and full PWA assets (\`pwa-192x192.png\`, \`pwa-512x512.png\`, \`pwa-maskable-512x512.png\`) so you can build an Android \`.apk\` cleanly without errors.
 
 ## Important Note About the Backend Server
 This app has a real Express backend (\`server.ts\`) for login, Admin security, real-time SSE sync, Excel/PDF processing, and data storage.
-When creating an Android \`.apk\`, your APK must connect to your **published HTTPS server URL**.
+When creating an Android \`.apk\`, your APK connects to your **published HTTPS server URL**:
+\`https://ais-pre-ole2om5lhuvzsjljz6wqsv-422410464065.asia-northeast1.run.app\`
 
 ---
 
 ## Option 1: Fastest .APK (Capacitor + Live Published URL) — Recommended
 
-1. Publish / deploy your app first (for example from AI Studio **Publish** or your own Node.js HTTPS host).
-2. In VS Code, run:
+1. In VS Code Terminal (inside the extracted \`gsh-management-system\` folder), run:
    \`\`\`bash
    npm install
    npm install @capacitor/core @capacitor/cli @capacitor/android
    \`\`\`
-3. Open \`capacitor.config.json\` and add your live HTTPS URL inside \`"server"\`:
+2. Open \`capacitor.config.json\` and set your live HTTPS URL inside \`"server"\`:
    \`\`\`json
    "server": {
-     "url": "https://YOUR-PUBLISHED-APP-URL",
+     "url": "https://ais-pre-ole2om5lhuvzsjljz6wqsv-422410464065.asia-northeast1.run.app",
      "cleartext": false,
      "androidScheme": "https"
    }
    \`\`\`
-4. Create the Android project and open Android Studio:
+3. Create the Android project and open Android Studio:
    \`\`\`bash
    npx cap add android
    npx cap sync android
    npx cap open android
    \`\`\`
-5. In **Android Studio**:
+4. In **Android Studio**:
    - Wait for Gradle sync to finish.
    - Click **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
    - Your installable file will be generated at:
@@ -247,7 +247,7 @@ When creating an Android \`.apk\`, your APK must connect to your **published HTT
 If you want the React UI bundled directly inside the APK while calling your live backend:
 1. Create \`.env\` in the project root:
    \`\`\`env
-   VITE_API_BASE_URL=https://YOUR-PUBLISHED-APP-URL
+   VITE_API_BASE_URL=https://ais-pre-ole2om5lhuvzsjljz6wqsv-422410464065.asia-northeast1.run.app
    \`\`\`
 2. Run:
    \`\`\`bash
@@ -265,12 +265,15 @@ If you want the React UI bundled directly inside the APK while calling your live
 ## Option 3: No-Code APK via PWABuilder / Bubblewrap (TWA)
 
 Because this app has a valid PWA manifest (\`/manifest.webmanifest\`) and maskable icons:
-- Visit **https://www.pwabuilder.com/** and paste your **published HTTPS URL**, then choose **Package for Android → Download APK**.
+- Visit **https://www.pwabuilder.com/** and paste your published HTTPS URL, then choose **Package for Android → Download APK**.
 - Or use Google's Bubblewrap CLI:
   \`\`\`bash
-  npx @bubblewrap/cli init --manifest=https://YOUR-PUBLISHED-APP-URL/manifest.webmanifest
+  npx @bubblewrap/cli init --manifest=https://ais-pre-ole2om5lhuvzsjljz6wqsv-422410464065.asia-northeast1.run.app/manifest.webmanifest
   npx @bubblewrap/cli build
   \`\`\`
+
+## Android Camera & Gallery Permissions
+This app uses standard HTML file inputs (\`accept="image/*"\` and \`capture="user"\` / \`capture="environment"\`) so Android WebView lets Members and Team Leaders pick photos from Gallery or Camera. In \`android/app/src/main/AndroidManifest.xml\`, make sure \`android.permission.CAMERA\` is present if you want direct camera access inside the APK.
 `;
 
 export function buildSourceProjectZip(rootDir = process.cwd()): { buffer: Buffer; fileCount: number } {

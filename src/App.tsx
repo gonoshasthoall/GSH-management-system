@@ -19,7 +19,7 @@ import type {
   ThemeMode,
   UserRole,
 } from './types/gsh';
-import { ApiError, apiRequest, setMemoryAuthToken } from './lib/api';
+import { ApiError, apiRequest, apiUrl, setMemoryAuthToken } from './lib/api';
 import { getCopy } from './lib/i18n';
 import { formatDateTime, getLocalTodayIso } from './lib/format';
 import { AppShell } from './components/AppShell';
@@ -280,7 +280,7 @@ export default function App() {
   // Read-only expiring share link viewer (?snapshot=<token>)
   useEffect(() => {
     if (!snapshotToken) return;
-    fetch(`/api/export/snapshot/${encodeURIComponent(snapshotToken)}`)
+    fetch(apiUrl(`/api/export/snapshot/${encodeURIComponent(snapshotToken)}`))
       .then(async (res) => {
         if (!res.ok) {
           const errBody = (await res.json().catch(() => ({}))) as { error?: string };
@@ -319,7 +319,7 @@ export default function App() {
     const connect = () => {
       if (closed) return;
       try {
-        es = new EventSource('/api/events', { withCredentials: true });
+        es = new EventSource(apiUrl('/api/events'), { withCredentials: true });
         es.addEventListener('connected', () => {
           retryMs = 1500;
         });
