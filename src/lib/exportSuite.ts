@@ -7,6 +7,7 @@ import type {
   Payment,
   TeamLeader,
 } from '../types/gsh';
+import { formatDateShort, getLocalTodayIso } from './format';
 import { ApiError, apiRequest, getMemoryAuthToken } from './api';
 
 async function downloadAuthBlob(path: string, fallbackFilename: string): Promise<void> {
@@ -110,8 +111,8 @@ export function buildGoogleSheetTsv(campaigns: Campaign[], rate: number): string
         (c.spendUsd || 0).toFixed(2),
         ((c.spendUsd || 0) * rate).toFixed(2),
         c.smsLeads || c.leads || 0,
-        c.startDate,
-        c.hasNoEndDate ? 'No end date' : c.endDate,
+        formatDateShort(c.startDate, 'en'),
+        c.hasNoEndDate ? 'No end date' : formatDateShort(c.endDate, 'en'),
         c.facebookPageLink || '',
         c.boostPostLink || '',
       ]
@@ -132,7 +133,8 @@ export function exportPdfReport(params: {
   const { campaigns, payments, teamLeaders, appointments, settings } = params;
   const rate = settings.usdToBdtRate || 145;
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
-  const day = new Date().toISOString().slice(0, 10);
+  const day = getLocalTodayIso();
+  const dayDisplay = formatDateShort(day, 'en');
 
   const totalSpendUsd = campaigns.reduce((s, c) => s + (c.spendUsd || 0), 0);
   const doneList = campaigns.filter((c) => c.billStatus === 'done');
@@ -150,7 +152,7 @@ export function exportPdfReport(params: {
   doc.text('GSH Management System — Gonoshastho Homeo', 32, 30);
   doc.setFontSize(10);
   doc.text(
-    `Generated: ${day}   |   USD Rate: ${rate.toFixed(2)} BDT   |   Campaigns: ${campaigns.length}   |   Leaders: ${teamLeaders.length}   |   Appointments: ${appointments.length}`,
+    `Generated: ${dayDisplay}   |   USD Rate: ${rate.toFixed(2)} BDT   |   Campaigns: ${campaigns.length}   |   Leaders: ${teamLeaders.length}   |   Appointments: ${appointments.length}`,
     32,
     50
   );
@@ -213,7 +215,7 @@ export function exportPdfReport(params: {
       `$${(c.spendUsd || 0).toFixed(2)}`,
       `${((c.spendUsd || 0) * rate).toFixed(0)}`,
       String(c.smsLeads || c.leads || 0),
-      `${c.startDate} - ${c.hasNoEndDate ? 'Open' : c.endDate}`,
+      `${formatDateShort(c.startDate, 'en')} - ${c.hasNoEndDate ? 'Open' : formatDateShort(c.endDate, 'en')}`,
     ]),
     theme: 'striped',
     headStyles: { fillColor: [16, 61, 43], fontSize: 7.5 },
@@ -233,7 +235,8 @@ export function exportPngSnapshot(params: {
 }): void {
   const { campaigns, settings, teamLeaders, title = 'GSH Management System — Live Summary' } = params;
   const rate = settings.usdToBdtRate || 145;
-  const day = new Date().toISOString().slice(0, 10);
+  const day = getLocalTodayIso();
+  const displayDay = formatDateShort(day, 'en');
 
   const width = 1280;
   const rowsToShow = campaigns.slice(0, 22);
@@ -261,7 +264,7 @@ export function exportPngSnapshot(params: {
   ctx.fillStyle = '#A7F3D0';
   ctx.font = '15px Arial, sans-serif';
   ctx.fillText(
-    `Date: ${day}   •   USD Rate: ৳${rate.toFixed(2)}   •   Campaigns: ${campaigns.length}   •   Team Leaders: ${teamLeaders.length}`,
+    `Date: ${displayDay}   •   USD Rate: ৳${rate.toFixed(2)}   •   Campaigns: ${campaigns.length}   •   Team Leaders: ${teamLeaders.length}`,
     40,
     82
   );
@@ -383,7 +386,8 @@ export function downloadBillDoneReceiptPdf(
   const spendUsd = Number(campaign.spendUsd || 0);
   const totalBdt = spendUsd * rate;
   const receiptNo = payment?.invoiceNo || `RCP-${campaign.code || campaign.id.slice(0, 6).toUpperCase()}`;
-  const paidDate = payment?.paidDate || new Date().toISOString().slice(0, 10);
+  const paidDate = payment?.paidDate || getLocalTodayIso();
+  const paidDateDisplay = formatDateShort(paidDate, 'en');
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a5' });
   const w = doc.internal.pageSize.getWidth();
@@ -401,7 +405,7 @@ export function downloadBillDoneReceiptPdf(
   doc.setFontSize(8.5);
   doc.setTextColor(235, 245, 240);
   doc.text(`Receipt No: ${receiptNo}`, 28, 74);
-  doc.text(`Date: ${paidDate}`, w - 28, 74, { align: 'right' });
+  doc.text(`Date: ${paidDateDisplay}`, w - 28, 74, { align: 'right' });
 
   // Verified Badge
   doc.setFillColor(235, 247, 240);
@@ -424,7 +428,7 @@ export function downloadBillDoneReceiptPdf(
       ['Team Leader', campaign.teamLeader || '-'],
       ['Boost No.', campaign.boostNo || '-'],
       ['Ad Type', campaign.adType || 'SMS / Messages'],
-      ['Campaign Period', `${campaign.startDate} to ${campaign.hasNoEndDate ? 'No end date' : campaign.endDate}`],
+      ['Campaign Period', `${formatDateShort(campaign.startDate, 'en')} to ${campaign.hasNoEndDate ? 'No end date' : formatDateShort(campaign.endDate, 'en')}`],
       ['SMS / Leads Delivered', String(campaign.smsLeads || campaign.leads || 0)],
       ['Payment Method', payment?.method || 'Confirmed by Admin'],
       ['Reference', payment?.reference || '-'],
@@ -476,7 +480,8 @@ export function downloadBillDoneReceiptPng(
   const spendUsd = Number(campaign.spendUsd || 0);
   const totalBdt = spendUsd * rate;
   const receiptNo = payment?.invoiceNo || `RCP-${campaign.code || campaign.id.slice(0, 6).toUpperCase()}`;
-  const paidDate = payment?.paidDate || new Date().toISOString().slice(0, 10);
+  const paidDate = payment?.paidDate || getLocalTodayIso();
+  const paidDateDisplay = formatDateShort(paidDate, 'en');
 
   const width = 820;
   const height = 980;
@@ -508,7 +513,7 @@ export function downloadBillDoneReceiptPng(
   ctx.font = '15px Arial, sans-serif';
   ctx.fillText(`Receipt No: ${receiptNo}`, 64, 154);
   ctx.textAlign = 'right';
-  ctx.fillText(`Date: ${paidDate}`, width - 64, 154);
+  ctx.fillText(`Date: ${paidDateDisplay}`, width - 64, 154);
   ctx.textAlign = 'left';
 
   // Status banner
@@ -536,7 +541,7 @@ export function downloadBillDoneReceiptPng(
     ['Team Leader', campaign.teamLeader || '-'],
     ['Boost No.', campaign.boostNo || '-'],
     ['Ad Type', campaign.adType || 'SMS / Messages'],
-    ['Campaign Dates', `${campaign.startDate} to ${campaign.hasNoEndDate ? 'No end date' : campaign.endDate}`],
+    ['Campaign Dates', `${formatDateShort(campaign.startDate, 'en')} to ${campaign.hasNoEndDate ? 'No end date' : formatDateShort(campaign.endDate, 'en')}`],
     ['SMS / Leads', String(campaign.smsLeads || campaign.leads || 0)],
     ['Payment Method', payment?.method || 'Confirmed by Admin'],
     ['Reference', payment?.reference || '-'],

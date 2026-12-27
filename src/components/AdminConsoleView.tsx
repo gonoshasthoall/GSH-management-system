@@ -11,6 +11,9 @@ import {
   Lock,
   Search,
   FolderArchive,
+  Camera,
+  Image as ImageIcon,
+  X,
 } from 'lucide-react';
 import type {
   AdminTab,
@@ -25,6 +28,7 @@ import { getCopy, localizeAction, localizeModule } from '../lib/i18n';
 import { formatBdt, formatDateTime, formatNumber } from '../lib/format';
 import { calculateDollarRateBreakdown } from '../lib/calculations';
 import { apiRequest, downloadProtectedCsv, downloadSourceProjectZip } from '../lib/api';
+import { compressImageFile, safeInternalUploadUrl } from '../lib/imageUpload';
 
 interface AdminConsoleViewProps {
   activeTab: AdminTab;
@@ -168,7 +172,10 @@ export function AdminConsoleView({
     }
   };
 
-  const handleUpdateUser = async (user: ManagedUser, patch: { role?: UserRole; status?: UserStatus }) => {
+  const handleUpdateUser = async (
+    user: ManagedUser,
+    patch: { role?: UserRole; status?: UserStatus; avatarDataUrl?: string; avatarUrl?: string }
+  ) => {
     try {
       const res = await apiRequest<{ user: ManagedUser }>(`/api/admin/users/${user.id}`, {
         method: 'PUT',
@@ -176,6 +183,15 @@ export function AdminConsoleView({
       });
       setUsers((prev) => prev.map((u) => (u.id === res.user.id ? res.user : u)));
       onNotify(t.toasts.userUpdated, 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : t.app.unableToLoad, 'error');
+    }
+  };
+
+  const handleUserAvatarUpload = async (user: ManagedUser, file: File) => {
+    try {
+      const compressed = await compressImageFile(file, 480, 0.8);
+      await handleUpdateUser(user, { avatarDataUrl: compressed });
     } catch (err) {
       onNotify(err instanceof Error ? err.message : t.app.unableToLoad, 'error');
     }
@@ -351,56 +367,115 @@ export function AdminConsoleView({
             <div className="p-8 text-sm text-[#5B6F67] dark:text-[#9EB3AA]">{t.admin.noUsers}</div>
           ) : (
             <div className="divide-y divide-[#172B24]/7 dark:divide-[#23372F]">
-              {users.map((u) => (
-                <div
-                  key={u.id}
-                  className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold flex items-center gap-2">
-                      <span>{u.name}</span>
-                      {u.id === currentUserId && (
-                        <span className="text-[11px] font-medium text-[#16804A] dark:text-emerald-400">
-                          {t.role.you}
-                        </span>
+              {users.map((u) => {
+                const avatarSrc = safeInternalUploadUrl(u.avatarUrl);
+                const initials = u.name
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((w) => w[0] || '')
+                  .join('')
+                  .toUpperCase();
+                return (
+                  <div
+                    key={u.id}
+                    className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="relative h-12 w-12 rounded-2xl overflow-hidden bg-[#103D2B]/10 dark:bg-[#16804A]/20 flex items-center justify-center shrink-0 text-xs font-bold text-[#103D2B] dark:text-emerald-300">
+                        {avatarSrc ? (
+                          <img src={avatarSrc} alt={u.name} className="h-full w-full object-cover" />
+                        ) : (
+                          <span>{initials || 'M'}</span>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold flex items-center gap-2">
+                          <span className="truncate">{u.name}</span>
+                          {u.id === currentUserId && (
+                            <span className="text-[11px] font-medium text-[#16804A] dark:text-emerald-400">
+                              {t.role.you}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-[#6B7F77] dark:text-[#8DA39A] mt-0.5 truncate">
+                          {u.email} · {u.department}
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <label className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-[#F5F7F6] dark:bg-[#1B2B24] hover:bg-[#103D2B]/10 text-[10px] font-semibold cursor-pointer">
+                            <Camera className="h-3 w-3 text-[#16804A]" />
+                            {language === 'bn' ? 'ক্যামেরা' : 'Camera'}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="user"
+                              className="sr-only"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (f) handleUserAvatarUpload(u, f);
+                              }}
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-[#F5F7F6] dark:bg-[#1B2B24] hover:bg-[#103D2B]/10 text-[10px] font-semibold cursor-pointer">
+                            <ImageIcon className="h-3 w-3 text-[#16804A]" />
+                            {language === 'bn' ? 'গ্যালারি' : 'Gallery'}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="sr-only"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (f) handleUserAvatarUpload(u, f);
+                              }}
+                            />
+                          </label>
+                          {avatarSrc && (
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateUser(u, { avatarUrl: '' })}
+                              className="inline-flex items-center gap-0.5 h-7 px-2 rounded-lg text-[#D92332] hover:bg-[#D92332]/10 text-[10px] font-semibold cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                              {language === 'bn' ? 'ছবি মুছুন' : 'Remove'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={u.role}
+                        onChange={(e) => handleUpdateUser(u, { role: e.target.value as UserRole })}
+                        aria-label={t.modals.role}
+                        className="h-9 px-3 rounded-lg bg-[#F5F7F6] dark:bg-[#1B2B24] text-xs font-semibold outline-none cursor-pointer"
+                      >
+                        <option value="admin">{t.role.adminShort}</option>
+                        <option value="viewer">{language === 'bn' ? 'মেম্বার' : 'Member'}</option>
+                      </select>
+                      <select
+                        value={u.status}
+                        onChange={(e) => handleUpdateUser(u, { status: e.target.value as UserStatus })}
+                        aria-label={t.campaigns.status}
+                        className="h-9 px-3 rounded-lg bg-[#F5F7F6] dark:bg-[#1B2B24] text-xs font-semibold outline-none cursor-pointer"
+                      >
+                        <option value="active">{t.role.active}</option>
+                        <option value="suspended">{t.role.suspended}</option>
+                      </select>
+                      {u.id !== currentUserId && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteUser(u)}
+                          aria-label={t.common.delete}
+                          className="p-2 rounded-lg text-[#D92332] hover:bg-[#D92332]/10 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
                       )}
                     </div>
-                    <div className="text-xs text-[#6B7F77] dark:text-[#8DA39A] mt-0.5">
-                      {u.email} · {u.department}
-                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={u.role}
-                      onChange={(e) => handleUpdateUser(u, { role: e.target.value as UserRole })}
-                      aria-label={t.modals.role}
-                      className="h-9 px-3 rounded-lg bg-[#F5F7F6] dark:bg-[#1B2B24] text-xs font-semibold outline-none cursor-pointer"
-                    >
-                      <option value="admin">{t.role.adminShort}</option>
-                      <option value="viewer">{t.role.viewerShort}</option>
-                    </select>
-                    <select
-                      value={u.status}
-                      onChange={(e) => handleUpdateUser(u, { status: e.target.value as UserStatus })}
-                      aria-label={t.campaigns.status}
-                      className="h-9 px-3 rounded-lg bg-[#F5F7F6] dark:bg-[#1B2B24] text-xs font-semibold outline-none cursor-pointer"
-                    >
-                      <option value="active">{t.role.active}</option>
-                      <option value="suspended">{t.role.suspended}</option>
-                    </select>
-                    {u.id !== currentUserId && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteUser(u)}
-                        aria-label={t.common.delete}
-                        className="p-2 rounded-lg text-[#D92332] hover:bg-[#D92332]/10 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

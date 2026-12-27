@@ -1,9 +1,33 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ShieldCheck, AlertCircle, Sun, Moon, Eye, EyeOff, Lock, Loader2 } from 'lucide-react';
-import type { Language, ManagedUser, OAuthProvidersStatus, ThemeMode } from '../types/gsh';
+import {
+  ShieldCheck,
+  AlertCircle,
+  Sun,
+  Moon,
+  Eye,
+  EyeOff,
+  Lock,
+  Loader2,
+  UserPlus,
+  Users,
+  Camera,
+  Image as ImageIcon,
+  Trash2,
+} from 'lucide-react';
+import type { Language, ManagedUser, OAuthProvidersStatus, ThemeMode, UserRole } from '../types/gsh';
 import { getCopy } from '../lib/i18n';
 import { apiRequest } from '../lib/api';
+import { compressImageFile } from '../lib/imageUpload';
 import { GshLogo } from './GshLogo';
+
+export interface AuthSuccessPayload {
+  user: ManagedUser;
+  token: string;
+  needsAdminSetup: boolean;
+  envPasscodeConfigured: boolean;
+  autoAssignedRole?: UserRole;
+  matchedRecordType?: 'first_admin' | 'admin_allowlist' | 'team_leader' | 'campaign_member' | 'member';
+}
 
 interface LoginGateProps {
   needsAdminSetup: boolean;
@@ -13,12 +37,7 @@ interface LoginGateProps {
   onToggleLanguage: () => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
-  onAuthenticated: (payload: {
-    user: ManagedUser;
-    token: string;
-    needsAdminSetup: boolean;
-    envPasscodeConfigured: boolean;
-  }) => void;
+  onAuthenticated: (payload: AuthSuccessPayload) => void;
   onOAuthCompleted: () => void;
 }
 
@@ -33,6 +52,8 @@ export function LoginGate({
   onOAuthCompleted,
 }: LoginGateProps) {
   const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [avatarDataUrl, setAvatarDataUrl] = useState('');
   const [identifier, setIdentifier] = useState(() => {
     try {
       return localStorage.getItem('gsh_remembered_email') || '';
@@ -52,13 +73,18 @@ export function LoginGate({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [oauthBusy, setOauthBusy] = useState<'google' | 'facebook' | null>(null);
-  const [loginAs, setLoginAs] = useState<'admin' | 'user'>('admin');
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [loginAs, setLoginAs] = useState<'admin' | 'member'>('admin');
+  const [compressingPhoto, setCompressingPhoto] = useState(false);
 
   const popupRef = useRef<Window | null>(null);
   const pollRef = useRef<number | null>(null);
 
   const t = getCopy(language);
+  const bn = language === 'bn';
   const isSetup = needsAdminSetup && !envPasscodeConfigured;
+  const isSignUp = !isSetup && authMode === 'signup';
+  const isNameRequired = isSetup || isSignUp;
 
   const stopPolling = () => {
     if (pollRef.current !== null) {
@@ -90,6 +116,19 @@ export function LoginGate({
       stopPolling();
     };
   }, [onOAuthCompleted, t.app.unableToLoad]);
+
+  const handlePhotoSelect = async (file: File) => {
+    setError(null);
+    setCompressingPhoto(true);
+    try {
+      const compressed = await compressImageFile(file, 480, 0.8);
+      setAvatarDataUrl(compressed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : bn ? 'ছবি লোড করা যায়নি।' : 'Could not load photo.');
+    } finally {
+      setCompressingPhoto(false);
+    }
+  };
 
   const handleOAuthClick = async (provider: 'google' | 'facebook') => {
     setError(null);
@@ -131,16 +170,24 @@ export function LoginGate({
     setError(null);
     setSubmitting(true);
     try {
-      const endpoint = isSetup ? '/api/auth/setup-admin' : '/api/auth/login';
+      const endpoint = isSetup
+        ? '/api/auth/setup-admin'
+        : isSignUp
+        ? '/api/auth/signup'
+        : '/api/auth/login';
       const body = isSetup
         ? { name, email: identifier, password, rememberMe }
+        : isSignUp
+        ? {
+            name: name.trim(),
+            email: identifier.trim(),
+            phone: phone.trim(),
+            password,
+            rememberMe,
+            ...(avatarDataUrl ? { avatarDataUrl } : {}),
+          }
         : { identifier, email: identifier, password, rememberMe, loginAs };
-      const res = await apiRequest<{
-        user: ManagedUser;
-        token: string;
-        needsAdminSetup: boolean;
-        envPasscodeConfigured: boolean;
-      }>(endpoint, {
+      const res = await apiRequest<AuthSuccessPayload>(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
       });
@@ -218,8 +265,12 @@ export function LoginGate({
                 <span className="leading-relaxed">{t.loginGate.adminNote}</span>
               </div>
               <div className="flex items-start gap-2.5">
-                <Eye className="h-4 w-4 shrink-0 mt-0.5 text-emerald-300" />
-                <span className="leading-relaxed">{t.loginGate.viewerNote}</span>
+                <Users className="h-4 w-4 shrink-0 mt-0.5 text-emerald-300" />
+                <span className="leading-relaxed">
+                  {bn
+                    ? 'সাইন আপ করার পর আপনার ডাটার ভিত্তিতে অ্যাপ স্বয়ংক্রিয়ভাবে Admin বা Member হিসেবে সাইন ইন করবে।'
+                    : 'After Sign Up, the app automatically assigns Admin or Member access from verified server data and signs you in.'}
+                </span>
               </div>
             </div>
           </div>
@@ -228,15 +279,62 @@ export function LoginGate({
           <div className="lg:col-span-7 p-7 sm:p-10 flex flex-col justify-center">
             <div>
               <h2 className="text-xl sm:text-2xl font-semibold tracking-tight">
-                {isSetup ? t.loginGate.setupTitle : t.loginGate.title}
+                {isSetup
+                  ? t.loginGate.setupTitle
+                  : isSignUp
+                  ? bn
+                    ? 'নতুন অ্যাকাউন্ট তৈরি করুন (Sign Up)'
+                    : 'Create Account (Sign Up)'
+                  : t.loginGate.title}
               </h2>
               <p className="mt-2 text-sm text-[#5B6F67] dark:text-[#9EB3AA] leading-relaxed">
-                {isSetup ? t.loginGate.setupSubtitle : t.loginGate.subtitle}
+                {isSetup
+                  ? t.loginGate.setupSubtitle
+                  : isSignUp
+                  ? bn
+                    ? 'তথ্য দিন — ডাটা যাচাই করে স্বয়ংক্রিয়ভাবে Admin বা Member হিসেবে লগ ইন হয়ে যাবে।'
+                    : 'Register once — your role (Admin or Member) is auto-detected from app data and signed in immediately.'
+                  : t.loginGate.subtitle}
               </p>
             </div>
 
+            {/* Sign In / Sign Up Mode Switcher */}
             {!isSetup && (
-              <div className="mt-5 grid grid-cols-2 gap-2.5">
+              <div className="mt-5 inline-flex p-1 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24] border border-[#172B24]/8 dark:border-[#23372F] w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signin');
+                    setError(null);
+                  }}
+                  className={`flex-1 sm:flex-none h-9 px-5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                    authMode === 'signin'
+                      ? 'bg-[#103D2B] text-white dark:bg-[#16804A]'
+                      : 'text-[#4A5E56] dark:text-[#B6C7BF]'
+                  }`}
+                >
+                  {bn ? 'সাইন ইন (Sign In)' : 'Sign In'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signup');
+                    setError(null);
+                  }}
+                  className={`flex-1 sm:flex-none h-9 px-5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                    authMode === 'signup'
+                      ? 'bg-[#103D2B] text-white dark:bg-[#16804A]'
+                      : 'text-[#4A5E56] dark:text-[#B6C7BF]'
+                  }`}
+                >
+                  {bn ? 'সাইন আপ (Sign Up)' : 'Sign Up'}
+                </button>
+              </div>
+            )}
+
+            {/* Separate Admin / Member Login Tabs (Sign In mode only) */}
+            {!isSetup && !isSignUp && (
+              <div className="mt-4 grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -250,22 +348,22 @@ export function LoginGate({
                   }`}
                 >
                   <ShieldCheck className="h-4 w-4 shrink-0" />
-                  <span>{language === 'bn' ? 'অ্যাডমিন লগ ইন' : 'Login as Admin'}</span>
+                  <span>{bn ? 'অ্যাডমিন লগ ইন' : 'Login as Admin'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setLoginAs('user');
+                    setLoginAs('member');
                     setError(null);
                   }}
                   className={`h-12 px-3 rounded-2xl border-2 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    loginAs === 'user'
+                    loginAs === 'member'
                       ? 'border-[#103D2B] bg-[#103D2B] text-white dark:border-[#16804A] dark:bg-[#16804A]'
                       : 'border-[#172B24]/10 dark:border-[#23372F] bg-[#F5F7F6] dark:bg-[#1B2B24] text-[#395047] dark:text-[#C5D5CE]'
                   }`}
                 >
-                  <Eye className="h-4 w-4 shrink-0" />
-                  <span>{language === 'bn' ? 'ইউজার লগ ইন' : 'Login as User'}</span>
+                  <Users className="h-4 w-4 shrink-0" />
+                  <span>{bn ? 'মেম্বার লগ ইন' : 'Login as Member'}</span>
                 </button>
               </div>
             )}
@@ -278,7 +376,7 @@ export function LoginGate({
                 </div>
               )}
 
-              {isSetup && (
+              {isNameRequired && (
                 <label className="block space-y-1.5 text-xs font-medium">
                   <span className="text-[#4A5E56] dark:text-[#A5B8B0]">{t.modals.fullName}</span>
                   <input
@@ -287,7 +385,7 @@ export function LoginGate({
                     minLength={2}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder={language === 'bn' ? 'ডা. নুসরাত জাহান' : 'Dr. Nusrat Jahan'}
+                    placeholder={bn ? 'ডা. নুসরাত জাহান' : 'Dr. Nusrat Jahan'}
                     className="w-full h-11 px-3.5 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] text-sm outline-none border border-transparent focus:border-[#16804A]"
                   />
                 </label>
@@ -295,33 +393,108 @@ export function LoginGate({
 
               <label className="block space-y-1.5 text-xs font-medium">
                 <span className="text-[#4A5E56] dark:text-[#A5B8B0]">
-                  {isSetup ? t.modals.email : t.loginGate.identifierLabel}
+                  {isSetup || isSignUp ? t.modals.email : t.loginGate.identifierLabel}
                 </span>
                 <input
-                  type={isSetup ? 'email' : 'text'}
-                  required={!envPasscodeConfigured}
+                  type={isSetup || isSignUp ? 'email' : 'text'}
+                  required={isSetup || isSignUp || !envPasscodeConfigured}
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder={isSetup ? 'name@gshomeo.org' : t.loginGate.identifierPlaceholder}
+                  placeholder={isSetup || isSignUp ? 'name@gshomeo.org' : t.loginGate.identifierPlaceholder}
                   autoComplete="username"
                   className="w-full h-11 px-3.5 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] text-sm outline-none border border-transparent focus:border-[#16804A]"
                 />
               </label>
 
+              {isSignUp && (
+                <>
+                  <label className="block space-y-1.5 text-xs font-medium">
+                    <span className="text-[#4A5E56] dark:text-[#A5B8B0]">
+                      {bn ? 'মোবাইল নম্বর (ঐচ্ছিক — ডাটা ম্যাচিংয়ের জন্য)' : 'Phone Number (optional — matches existing team/member data)'}
+                    </span>
+                    <input
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="017XXXXXXXX"
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] text-sm outline-none border border-transparent focus:border-[#16804A]"
+                    />
+                  </label>
+
+                  {/* Optional Profile Photo (Camera / Gallery) */}
+                  <div className="space-y-1.5 text-xs font-medium">
+                    <span className="text-[#4A5E56] dark:text-[#A5B8B0]">
+                      {bn ? 'প্রোফাইল ছবি (ঐচ্ছিক — ক্যামেরা বা গ্যালারি)' : 'Profile Photo (optional — Camera or Gallery)'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24]">
+                      <div className="h-12 w-12 rounded-xl overflow-hidden bg-[#103D2B]/10 dark:bg-white/10 flex items-center justify-center shrink-0">
+                        {avatarDataUrl ? (
+                          <img src={avatarDataUrl} alt="Preview" className="h-full w-full object-cover" />
+                        ) : (
+                          <Users className="h-5 w-5 text-[#103D2B] dark:text-emerald-300" />
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white dark:bg-[#121E19] border border-[#172B24]/15 dark:border-[#2B4339] text-[11px] font-semibold cursor-pointer">
+                          <Camera className="h-3.5 w-3.5 text-[#16804A]" />
+                          {bn ? 'ক্যামেরা' : 'Camera'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            capture="user"
+                            className="sr-only"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              if (f) handlePhotoSelect(f);
+                            }}
+                          />
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white dark:bg-[#121E19] border border-[#172B24]/15 dark:border-[#2B4339] text-[11px] font-semibold cursor-pointer">
+                          <ImageIcon className="h-3.5 w-3.5 text-[#16804A]" />
+                          {bn ? 'গ্যালারি' : 'Gallery'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="sr-only"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              if (f) handlePhotoSelect(f);
+                            }}
+                          />
+                        </label>
+                        {avatarDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setAvatarDataUrl('')}
+                            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-[#D92332] hover:bg-[#D92332]/10 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {bn ? 'বাদ দিন' : 'Remove'}
+                          </button>
+                        )}
+                      </div>
+                      {compressingPhoto && <Loader2 className="h-4 w-4 animate-spin text-[#16804A]" />}
+                    </div>
+                  </div>
+                </>
+              )}
+
               <div className="space-y-1.5 text-xs font-medium">
                 <label htmlFor="gsh-login-password" className="block text-[#4A5E56] dark:text-[#A5B8B0]">
-                  {envPasscodeConfigured && !isSetup ? t.modals.passcodeLabel : t.modals.password}
+                  {envPasscodeConfigured && !isSetup && !isSignUp ? t.modals.passcodeLabel : t.modals.password}
                 </label>
                 <div className="relative">
                   <input
                     id="gsh-login-password"
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={isSetup ? 8 : 1}
+                    minLength={isSetup || isSignUp ? 8 : 1}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={isSetup ? t.modals.passwordMinPlaceholder : '••••••••'}
-                    autoComplete={isSetup ? 'new-password' : 'current-password'}
+                    placeholder={isSetup || isSignUp ? t.modals.passwordMinPlaceholder : '••••••••'}
+                    autoComplete={isSetup || isSignUp ? 'new-password' : 'current-password'}
                     className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] text-sm outline-none border border-transparent focus:border-[#16804A]"
                   />
                   <button
@@ -335,6 +508,14 @@ export function LoginGate({
                 </div>
               </div>
 
+              {isSignUp && (
+                <div className="rounded-xl bg-[#16804A]/8 border border-[#16804A]/20 px-3.5 py-2.5 text-[11px] text-[#103D2B] dark:text-emerald-200 leading-relaxed">
+                  {bn
+                    ? 'ডাটার ভিত্তিতে ভূমিকা স্বয়ংক্রিয়ভাবে নির্ধারিত হবে এবং অ্যাকাউন্ট তৈরির সাথে সাথেই অটো সাইন ইন হবে।'
+                    : 'Your role (Admin or Member) is automatically assigned from server records and signed in immediately.'}
+                </div>
+              )}
+
               <label className="flex items-center gap-2.5 text-xs font-medium text-[#395047] dark:text-[#C5D5CE] cursor-pointer select-none pt-0.5">
                 <input
                   type="checkbox"
@@ -347,21 +528,29 @@ export function LoginGate({
 
               <button
                 type="submit"
-                disabled={submitting || oauthBusy !== null}
+                disabled={submitting || compressingPhoto || oauthBusy !== null}
                 className="mt-2 w-full h-12 rounded-xl bg-[#103D2B] text-white hover:bg-[#0B2A1E] dark:bg-[#16804A] dark:hover:bg-[#1F9A5B] text-sm font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
               >
-                <ShieldCheck className="h-4 w-4" />
+                {isSignUp ? <UserPlus className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
                 {submitting
                   ? t.modals.verifying
                   : isSetup
                   ? t.modals.claimAdminBtn
+                  : isSignUp
+                  ? bn
+                    ? 'সাইন আপ ও অটো সাইন ইন'
+                    : 'Sign Up & Auto Sign In'
                   : loginAs === 'admin'
-                  ? language === 'bn' ? 'অ্যাডমিন হিসেবে প্রবেশ করুন' : 'Login as Admin'
-                  : language === 'bn' ? 'ইউজার হিসেবে প্রবেশ করুন' : 'Login as User'}
+                  ? bn
+                    ? 'অ্যাডমিন হিসেবে প্রবেশ করুন'
+                    : 'Login as Admin'
+                  : bn
+                  ? 'মেম্বার হিসেবে প্রবেশ করুন'
+                  : 'Login as Member'}
               </button>
             </form>
 
-            {!isSetup && (
+            {!isSetup && !isSignUp && (
               <div className="mt-6 space-y-3">
                 <div className="flex items-center gap-3">
                   <div className="h-px flex-1 bg-[#172B24]/10 dark:bg-[#23372F]" />
@@ -419,3 +608,4 @@ export function LoginGate({
     </div>
   );
 }
+

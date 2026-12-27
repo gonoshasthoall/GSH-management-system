@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Search, Plus, Edit3, Trash2, MapPin, Clock, User, CheckCircle2 } from 'lucide-react';
 import type { Appointment, AppointmentStatus, Language } from '../types/gsh';
 import { getCopy, localizeAptType } from '../lib/i18n';
-import { toLocaleDigits } from '../lib/format';
+import { formatDateShort, toLocaleDigits } from '../lib/format';
 import { AppointmentStatusText } from './StatusIndicator';
 
 interface AppointmentsViewProps {
@@ -147,7 +147,7 @@ export function AppointmentsView({
                     <div className="flex items-center gap-2">
                       <Clock className="h-3.5 w-3.5 shrink-0 text-[#16804A]" />
                       <span className="tabular-nums">
-                        {toLocaleDigits(a.time, language)} · {toLocaleDigits(a.durationMins, language)}{' '}
+                        {formatDateShort(a.date, language)} · {toLocaleDigits(a.time, language)} · {toLocaleDigits(a.durationMins, language)}{' '}
                         {t.appointments.minutes}
                       </span>
                     </div>

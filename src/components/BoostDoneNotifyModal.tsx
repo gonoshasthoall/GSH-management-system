@@ -20,31 +20,88 @@ import {
   safeTelUrl,
   safeWhatsAppUrl,
 } from '../lib/contactLinks';
-import { formatBdt, formatUsd } from '../lib/format';
+import { formatBdt, formatDateShort, formatUsd, getLocalTodayIso } from '../lib/format';
 
 export type NotifyChannel = 'email' | 'phone' | 'sms' | 'whatsapp' | 'facebook' | 'copy';
+export type NotifyMessageKind = 'boost_done' | 'bill_message';
 
 interface BoostDoneNotifyModalProps {
   campaign: Campaign | null;
   settings: FinancialSettings;
   language: Language;
+  initialKind?: NotifyMessageKind;
   onClose: () => void;
   onLogChannel: (campaignId: string, channel: NotifyChannel, message: string) => void;
   onNotifyToast: (text: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
-function buildDefaultMessage(c: Campaign, settings: FinancialSettings, language: Language): string {
-  const name = language === 'bn' ? c.nameBn || c.name : c.name;
-  const spendUsd = formatUsd(c.spendUsd, language, false, true);
-  const spendBdt = formatBdt(c.spendUsd * settings.usdToBdtRate, language, false, true);
+function buildMessage(
+  c: Campaign,
+  settings: FinancialSettings,
+  msgLang: Language,
+  kind: NotifyMessageKind
+): string {
+  const rate = settings.usdToBdtRate || 145;
+  const name = msgLang === 'bn' ? c.nameBn || c.name : c.name;
+  const spendUsd = formatUsd(c.spendUsd, msgLang, false, true);
+  const spendBdt = formatBdt(c.spendUsd * rate, msgLang, false, true);
   const adType = c.adType || 'SMS / Messages';
   const result = c.resultsRaw || String(c.smsLeads || c.leads || 0);
-  const dateStr = c.boostDoneDate || new Date().toISOString().slice(0, 10);
+  const rawDate =
+    kind === 'boost_done'
+      ? c.boostDoneDate || getLocalTodayIso()
+      : getLocalTodayIso();
+  const dateDisplay = formatDateShort(rawDate, msgLang);
+  const period = `${formatDateShort(c.startDate, msgLang)} - ${
+    c.hasNoEndDate ? (msgLang === 'bn' ? 'চলমান' : 'Open') : formatDateShort(c.endDate, msgLang)
+  }`;
 
-  if (language === 'bn') {
+  if (kind === 'bill_message') {
+    const isPaid = c.billStatus === 'done';
+    if (msgLang === 'bn') {
+      return isPaid
+        ? `আসসালামু আলাইকুম ${name},\n` +
+          `গণস্বাস্থ্য হোমিও (GSH) থেকে আপনার ${c.boostNo} ক্যাম্পেইনের বিল পরিশোধিত (✓ Bill Done) হিসেবে নিশ্চিত করা হয়েছে।\n` +
+          `• তারিখ: ${dateDisplay}\n` +
+          `• ক্যাম্পেইন সময়কাল: ${period}\n` +
+          `• মোট খরচ: ${spendUsd} (${spendBdt})\n` +
+          `• রেট: ৳${rate.toFixed(2)} / ডলার\n` +
+          `• ফলাফল / SMS/Leads: ${result}\n` +
+          `ধন্যবাদ!`
+        : `আসসালামু আলাইকুম ${name},\n` +
+          `গণস্বাস্থ্য হোমিও (GSH) থেকে জানানো যাচ্ছে যে আপনার ${c.boostNo} ক্যাম্পেইনের বিল বাকি রয়েছে।\n` +
+          `• তারিখ: ${dateDisplay}\n` +
+          `• ক্যাম্পেইন সময়কাল: ${period}\n` +
+          `• বকেয়া বিল: ${spendUsd} (${spendBdt})\n` +
+          `• রেট: ৳${rate.toFixed(2)} / ডলার\n` +
+          `• ফলাফল / SMS/Leads: ${result}\n` +
+          `অনুগ্রহ করে দ্রুত বিল পরিশোধ করুন। ধন্যবাদ!`;
+    }
+    return isPaid
+      ? `Hello ${name},\n` +
+        `Your bill for ${c.boostNo} campaign with Gonoshastho Homeo (GSH) has been confirmed as Paid (✓ Bill Done).\n` +
+        `• Date: ${dateDisplay}\n` +
+        `• Campaign Period: ${period}\n` +
+        `• Total Bill: ${spendUsd} (${spendBdt})\n` +
+        `• Rate: BDT ${rate.toFixed(2)} / USD\n` +
+        `• Results / SMS/Leads: ${result}\n` +
+        `Thank you!`
+      : `Hello ${name},\n` +
+        `Reminder from Gonoshastho Homeo (GSH): payment for your ${c.boostNo} campaign is currently pending.\n` +
+        `• Date: ${dateDisplay}\n` +
+        `• Campaign Period: ${period}\n` +
+        `• Pending Bill: ${spendUsd} (${spendBdt})\n` +
+        `• Rate: BDT ${rate.toFixed(2)} / USD\n` +
+        `• Results / SMS/Leads: ${result}\n` +
+        `Please complete the payment at your earliest convenience. Thank you!`;
+  }
+
+  // Boost Done message
+  if (msgLang === 'bn') {
     return (
       `আসসালামু আলাইকুম ${name},\n` +
-      `গণস্বাস্থ্য হোমিও (GSH) থেকে জানানো যাচ্ছে যে আপনার ${c.boostNo} ক্যাম্পেইনটি (${dateStr}) বুস্ট সম্পন্ন ✓ হয়েছে।\n` +
+      `গণস্বাস্থ্য হোমিও (GSH) থেকে জানানো যাচ্ছে যে আপনার ${c.boostNo} ক্যাম্পেইনটি (${dateDisplay}) বুস্ট সম্পন্ন ✓ হয়েছে।\n` +
+      `• ক্যাম্পেইন সময়কাল: ${period}\n` +
       `• অ্যাডের ধরন: ${adType}\n` +
       `• খরচ: ${spendUsd} (${spendBdt})\n` +
       `• ফলাফল / SMS/Leads: ${result}\n` +
@@ -54,7 +111,8 @@ function buildDefaultMessage(c: Campaign, settings: FinancialSettings, language:
   }
   return (
     `Hello ${name},\n` +
-    `Your ${c.boostNo} campaign with Gonoshastho Homeo (GSH) has been marked Boost Done ✓ on ${dateStr}.\n` +
+    `Your ${c.boostNo} campaign with Gonoshastho Homeo (GSH) has been marked Boost Done ✓ on ${dateDisplay}.\n` +
+    `• Campaign Period: ${period}\n` +
     `• Ad Type: ${adType}\n` +
     `• Spend: ${spendUsd} (${spendBdt})\n` +
     `• Results / SMS/Leads: ${result}\n` +
@@ -67,26 +125,40 @@ export function BoostDoneNotifyModal({
   campaign,
   settings,
   language,
+  initialKind = 'boost_done',
   onClose,
   onLogChannel,
   onNotifyToast,
 }: BoostDoneNotifyModalProps) {
   const t = getCopy(language);
   const n = t.boostNotify;
+  const bn = language === 'bn';
+  const [msgLang, setMsgLang] = useState<Language>(language);
+  const [msgKind, setMsgKind] = useState<NotifyMessageKind>(initialKind);
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
   const [sentChannels, setSentChannels] = useState<Set<NotifyChannel>>(new Set());
 
   useEffect(() => {
     if (!campaign) return;
-    setMessage(buildDefaultMessage(campaign, settings, language));
+    setMsgLang(language);
+    setMsgKind(initialKind);
     setCopied(false);
     setSentChannels(new Set());
-  }, [campaign, settings, language]);
+  }, [campaign, language, initialKind]);
+
+  useEffect(() => {
+    if (!campaign) return;
+    setMessage(buildMessage(campaign, settings, msgLang, msgKind));
+    setCopied(false);
+  }, [campaign, settings, msgLang, msgKind]);
 
   if (!campaign) return null;
 
-  const subject = `${n.defaultSubject} — ${campaign.name} (${campaign.boostNo})`;
+  const subject =
+    msgKind === 'bill_message'
+      ? `${msgLang === 'bn' ? 'বিল বার্তা' : 'Bill Update'} — ${campaign.name} (${campaign.boostNo})`
+      : `${msgLang === 'bn' ? 'বুস্ট সম্পন্ন বিজ্ঞপ্তি' : n.defaultSubject} — ${campaign.name} (${campaign.boostNo})`;
   const emailHref = safeMailtoUrl(campaign.email, subject);
   const emailFullHref = emailHref
     ? `${emailHref}&body=${encodeURIComponent(message)}`
@@ -138,9 +210,13 @@ export function BoostDoneNotifyModal({
               <Bell className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-base font-semibold leading-snug">{n.title}</h3>
+              <h3 className="text-base font-semibold leading-snug">
+                {msgKind === 'bill_message'
+                  ? bn ? 'বিল মেসেজ পাঠান' : 'Send Bill Message'
+                  : n.title}
+              </h3>
               <p className="text-xs text-emerald-100/85 truncate">
-                {language === 'bn' ? campaign.nameBn || campaign.name : campaign.name} · {campaign.boostNo}
+                {bn ? campaign.nameBn || campaign.name : campaign.name} · {campaign.boostNo}
               </p>
             </div>
           </div>
@@ -154,17 +230,66 @@ export function BoostDoneNotifyModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto gsh-scroll p-6 space-y-5">
-          <p className="text-xs text-[#5B6F67] dark:text-[#9EB3AA] leading-relaxed">
-            {n.subtitle}
-          </p>
+        <div className="flex-1 overflow-y-auto gsh-scroll p-6 space-y-4">
+          {/* Message Type & Language Selectors */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="inline-flex p-1 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] border border-[#172B24]/8 dark:border-[#2B4339]">
+              <button
+                type="button"
+                onClick={() => setMsgKind('boost_done')}
+                className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  msgKind === 'boost_done'
+                    ? 'bg-[#103D2B] text-white dark:bg-[#16804A]'
+                    : 'text-[#5B6F67] dark:text-[#9EB3AA]'
+                }`}
+              >
+                {bn ? 'বুস্ট ডান' : 'Boost Done'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMsgKind('bill_message')}
+                className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  msgKind === 'bill_message'
+                    ? 'bg-[#103D2B] text-white dark:bg-[#16804A]'
+                    : 'text-[#5B6F67] dark:text-[#9EB3AA]'
+                }`}
+              >
+                {bn ? 'বিল মেসেজ' : 'Bill Message'}
+              </button>
+            </div>
+
+            <div className="inline-flex p-1 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] border border-[#172B24]/8 dark:border-[#2B4339]" role="group" aria-label="Message language">
+              <button
+                type="button"
+                onClick={() => setMsgLang('bn')}
+                className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  msgLang === 'bn'
+                    ? 'bg-[#16804A] text-white'
+                    : 'text-[#5B6F67] dark:text-[#9EB3AA]'
+                }`}
+              >
+                বাংলা
+              </button>
+              <button
+                type="button"
+                onClick={() => setMsgLang('en')}
+                className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  msgLang === 'en'
+                    ? 'bg-[#16804A] text-white'
+                    : 'text-[#5B6F67] dark:text-[#9EB3AA]'
+                }`}
+              >
+                English
+              </button>
+            </div>
+          </div>
 
           <label className="block space-y-1.5">
             <span className="text-xs font-semibold text-[#172B24] dark:text-[#EDF3F0]">
-              {n.messageLabel}
+              {n.messageLabel} ({msgLang === 'bn' ? 'বাংলা' : 'English'})
             </span>
             <textarea
-              rows={6}
+              rows={7}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               className="w-full p-3.5 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24] border border-[#172B24]/10 dark:border-[#2B4339] text-xs leading-relaxed outline-none focus:border-[#16804A]"

@@ -939,9 +939,12 @@ async function startServer(): Promise<void> {
     const identifierFbKey = identifierLower.replace(/^@/, '').replace(/^https?:\/\/(www\.|m\.)?(facebook|fb)\.com\//i, '').replace(/\/+$/, '');
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const rememberMe = Boolean(req.body?.rememberMe);
-    const loginAs =
-      req.body?.loginAs === 'admin' || req.body?.loginAs === 'user'
-        ? (req.body.loginAs as 'admin' | 'user')
+    const rawLoginAs = req.body?.loginAs;
+    const loginAs: 'admin' | 'member' | undefined =
+      rawLoginAs === 'admin'
+        ? 'admin'
+        : rawLoginAs === 'member' || rawLoginAs === 'user'
+        ? 'member'
         : undefined;
 
     if (!password) {
@@ -959,7 +962,7 @@ async function startServer(): Promise<void> {
         providedBuf.length === envBuf.length && crypto.timingSafeEqual(providedBuf, envBuf);
 
       if (matchesEnv) {
-        if (loginAs === 'user') {
+        if (loginAs === 'member') {
           res.status(403).json({
             error: 'This is an Administrator passcode. Please switch to "Login as Admin".',
           });
@@ -1029,11 +1032,11 @@ async function startServer(): Promise<void> {
     }
     if (loginAs === 'admin' && user.role !== 'admin') {
       res.status(403).json({
-        error: 'This account is a User (Viewer) account. Please switch to "Login as User".',
+        error: 'This account is a Member account. Please switch to "Login as Member".',
       });
       return;
     }
-    if (loginAs === 'user' && user.role === 'admin') {
+    if (loginAs === 'member' && user.role === 'admin') {
       res.status(403).json({
         error: 'This is an Administrator account. Please switch to "Login as Admin".',
       });
@@ -1048,7 +1051,7 @@ async function startServer(): Promise<void> {
       module: 'auth',
       action: 'login',
       entityId: user.id,
-      summary: `${user.role === 'admin' ? 'Administrator' : 'Viewer'} signed in${rememberMe ? ' (Remember Me enabled)' : ''}.`,
+      summary: `${user.role === 'admin' ? 'Administrator' : 'Member'} signed in${rememberMe ? ' (Remember Me enabled)' : ''}.`,
     });
     const { token } = createServerSession(user.id, user.email, user.role, rememberMe);
     saveDb(db);
@@ -1057,6 +1060,131 @@ async function startServer(): Promise<void> {
     res.json({
       user: sanitizeUser(user),
       token,
+      needsAdminSetup: !envPasscode && !hasClaimedAdmin(),
+      envPasscodeConfigured: envPasscode.length > 0,
+    });
+  });
+
+  // Self-service Sign Up with server-side data-based role assignment & auto Sign In
+  app.post('/api/auth/signup', authRateLimit, (req, res) => {
+    const name = cleanStr(req.body?.name, 80);
+    const email = cleanStr(req.body?.email, 160).toLowerCase();
+    const phone = cleanStr(req.body?.phone, 30);
+    const facebookId = cleanFbIdOrLink(req.body?.facebookId);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const rememberMe = Boolean(req.body?.rememberMe);
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+      return;
+    }
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const db = getDb();
+    if (db.users.some((u) => u.email.toLowerCase() === email)) {
+      res.status(409).json({ error: 'An account with this email already exists. Please Sign In instead.' });
+      return;
+    }
+
+    let avatarUrl = '';
+    if (req.body?.avatarDataUrl) {
+      try {
+        avatarUrl = saveBase64Image(req.body.avatarDataUrl);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid profile image.' });
+        return;
+      }
+    }
+
+    const envPasscode = getEnvPasscode();
+    const adminAllowlist = (process.env.ADMIN_EMAILS || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    // Server-authoritative role detection based strictly on existing app data / server allowlist
+    const isFirstAdmin = !envPasscode && !hasClaimedAdmin();
+    const isAllowlistedAdmin = adminAllowlist.includes(email);
+    const phoneKey = normalizePhoneKey(phone);
+    const matchedLeader = db.teamLeaders.find((tl) => {
+      if (tl.email && tl.email.trim().toLowerCase() === email) return true;
+      if (phoneKey && tl.phone && normalizePhoneKey(tl.phone) === phoneKey) return true;
+      return false;
+    });
+    const matchedCampaign = !matchedLeader
+      ? db.campaigns.find((c) => {
+          if (c.email && c.email.trim().toLowerCase() === email) return true;
+          if (phoneKey && c.mobileNo && normalizePhoneKey(c.mobileNo) === phoneKey) return true;
+          return false;
+        })
+      : undefined;
+
+    const assignedRole: UserRole = isFirstAdmin || isAllowlistedAdmin ? 'admin' : 'viewer';
+    const matchedRecordType: 'first_admin' | 'admin_allowlist' | 'team_leader' | 'campaign_member' | 'member' =
+      isFirstAdmin
+        ? 'first_admin'
+        : isAllowlistedAdmin
+        ? 'admin_allowlist'
+        : matchedLeader
+        ? 'team_leader'
+        : matchedCampaign
+        ? 'campaign_member'
+        : 'member';
+
+    const resolvedDepartment =
+      assignedRole === 'admin'
+        ? 'Executive Management'
+        : matchedLeader
+        ? matchedLeader.department || 'Team Leader'
+        : matchedCampaign
+        ? 'Member'
+        : 'Member';
+
+    const now = new Date().toISOString();
+    const { hash, salt } = hashPassword(password);
+    const newUser: StoredUser = {
+      id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+      name: name || matchedLeader?.name || matchedCampaign?.name || email,
+      email,
+      phone: phone || matchedLeader?.phone || matchedCampaign?.mobileNo || '',
+      facebookId: facebookId || matchedLeader?.facebookId || '',
+      avatarUrl: avatarUrl || matchedLeader?.avatarUrl || '',
+      authProvider: 'local',
+      role: assignedRole,
+      status: 'active',
+      department: resolvedDepartment,
+      createdAt: now,
+      lastLoginAt: now,
+      passwordHash: hash,
+      passwordSalt: salt,
+    };
+
+    db.users.push(newUser);
+    appendAudit(db, {
+      actorEmail: newUser.email,
+      actorName: newUser.name,
+      actorRole: newUser.role,
+      module: 'auth',
+      action: 'setup',
+      entityId: newUser.id,
+      summary: `Signed up & auto signed in as ${assignedRole === 'admin' ? 'Admin' : 'Member'} (matched: ${matchedRecordType}).`,
+    });
+    const { token } = createServerSession(newUser.id, newUser.email, newUser.role, rememberMe);
+    saveDb(db);
+    setSessionCookie(req, res, token, rememberMe);
+
+    res.status(201).json({
+      user: sanitizeUser(newUser),
+      token,
+      autoAssignedRole: assignedRole,
+      matchedRecordType,
       needsAdminSetup: !envPasscode && !hasClaimedAdmin(),
       envPasscodeConfigured: envPasscode.length > 0,
     });
@@ -2396,12 +2524,22 @@ async function startServer(): Promise<void> {
     const { hash, salt } = hashPassword(password);
     const phone = cleanStr(req.body?.phone, 30);
     const facebookId = cleanFbIdOrLink(req.body?.facebookId);
+    let avatarUrl = '';
+    if (req.body?.avatarDataUrl) {
+      try {
+        avatarUrl = saveBase64Image(req.body.avatarDataUrl);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid member photo.' });
+        return;
+      }
+    }
     const user: StoredUser = {
       id: `usr-${crypto.randomUUID().slice(0, 8)}`,
       name,
       email,
       phone,
       facebookId,
+      avatarUrl,
       authProvider: 'local',
       role,
       status: 'active',
@@ -2460,6 +2598,21 @@ async function startServer(): Promise<void> {
       : target.department;
     if (req.body?.phone !== undefined) target.phone = cleanStr(req.body.phone, 30);
     if (req.body?.facebookId !== undefined) target.facebookId = cleanFbIdOrLink(req.body.facebookId);
+    if (req.body?.avatarDataUrl) {
+      try {
+        const saved = saveBase64Image(req.body.avatarDataUrl);
+        if (target.avatarUrl && target.avatarUrl !== saved) {
+          removeUploadFileIfLocal(target.avatarUrl);
+        }
+        target.avatarUrl = saved;
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid member photo.' });
+        return;
+      }
+    } else if (req.body?.avatarUrl === '') {
+      if (target.avatarUrl) removeUploadFileIfLocal(target.avatarUrl);
+      target.avatarUrl = '';
+    }
     target.role = nextRole;
     target.status = nextStatus;
 

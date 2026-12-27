@@ -1110,31 +1110,59 @@ export function UserFormModal({
     department: string;
     role: UserRole;
     password: string;
+    avatarDataUrl?: string;
   }) => Promise<void>;
 }) {
   const t = getCopy(language);
+  const bn = language === 'bn';
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [facebookId, setFacebookId] = useState('');
-  const [department, setDepartment] = useState(language === 'bn' ? 'অপারেশনস' : 'Operations');
+  const [department, setDepartment] = useState(bn ? 'অপারেশনস' : 'Operations');
   const [role, setRole] = useState<UserRole>('viewer');
   const [password, setPassword] = useState('');
+  const [avatarDraft, setAvatarDraft] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [saving, setSaving] = useState(false);
 
   if (!open) return null;
 
+  const handlePhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadError(null);
+    try {
+      const compressed = await compressImageFile(file, 400, 0.82);
+      setAvatarDraft(compressed);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Invalid photo');
+    }
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await onCreate({ name, email, phone, facebookId, department, role, password });
+      await onCreate({
+        name,
+        email,
+        phone,
+        facebookId,
+        department,
+        role,
+        password,
+        ...(avatarDraft ? { avatarDataUrl: avatarDraft } : {}),
+      });
       setName('');
       setEmail('');
       setPhone('');
       setFacebookId('');
       setPassword('');
+      setAvatarDraft(null);
+      setUploadError(null);
       onClose();
     } finally {
       setSaving(false);
@@ -1144,6 +1172,47 @@ export function UserFormModal({
   return (
     <ModalFrame title={t.modals.userCreateTitle} closeLabel={t.common.close} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
+        <div className="flex items-center gap-4">
+          {avatarDraft ? (
+            <img
+              src={avatarDraft}
+              alt={name || (bn ? 'সদস্যের ছবি' : 'Member photo')}
+              className="h-16 w-16 rounded-2xl object-cover border border-[#16804A]/25 shrink-0"
+            />
+          ) : (
+            <div className="h-16 w-16 rounded-2xl bg-[#103D2B] text-white dark:bg-[#16804A] flex items-center justify-center text-lg font-bold shrink-0">
+              {(name || 'MB').slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-[#5B6F67] dark:text-[#9EB3AA]">
+              {bn ? 'সদস্যের ছবি (ক্যামেরা / গ্যালারি)' : 'Member Photo (Camera / Gallery)'}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-[#103D2B] text-white dark:bg-[#16804A] text-xs font-semibold cursor-pointer">
+                <Camera className="h-3.5 w-3.5" />
+                {t.payments.takePhoto}
+                <input type="file" accept="image/*" capture="user" onChange={handlePhoto} className="sr-only" />
+              </label>
+              <label className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] text-xs font-semibold cursor-pointer">
+                <ImageIcon className="h-3.5 w-3.5 text-[#16804A]" />
+                {t.payments.chooseGallery}
+                <input type="file" accept="image/*" onChange={handlePhoto} className="sr-only" />
+              </label>
+              {avatarDraft && (
+                <button
+                  type="button"
+                  onClick={() => setAvatarDraft(null)}
+                  className="text-xs font-semibold text-[#D92332] hover:underline cursor-pointer"
+                >
+                  {t.payments.removeReceipt}
+                </button>
+              )}
+            </div>
+            {uploadError && <div className="text-xs text-[#D92332]">{uploadError}</div>}
+          </div>
+        </div>
+
         <label className="block space-y-1 text-xs font-medium">
           <span className="text-[#5B6F67] dark:text-[#9EB3AA]">{t.modals.fullName}</span>
           <input required value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
@@ -1180,7 +1249,7 @@ export function UserFormModal({
           <label className="block space-y-1 text-xs font-medium">
             <span className="text-[#5B6F67] dark:text-[#9EB3AA]">{t.modals.role}</span>
             <select value={role} onChange={(e) => setRole(e.target.value as UserRole)} className={inputCls}>
-              <option value="viewer">{t.modals.roleViewer}</option>
+              <option value="viewer">{bn ? 'মেম্বার (Member)' : 'Member (Viewer)'}</option>
               <option value="admin">{t.modals.roleAdmin}</option>
             </select>
           </label>

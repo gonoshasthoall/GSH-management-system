@@ -1,4 +1,5 @@
-import type { Campaign, FinancialSettings } from '../types/gsh';
+import type { Campaign, FinancialSettings } from '../types/gsh.ts';
+import { getLocalTodayIso } from './format.ts';
 
 export function round2(val: number): number {
   if (!Number.isFinite(val)) return 0;
@@ -33,7 +34,7 @@ export function toIsoDate(date: Date): string {
 }
 
 export function addDaysIso(dateStr: string | null | undefined, days: number): string {
-  const base = parseIsoDate(dateStr) || parseIsoDate(new Date().toISOString().slice(0, 10))!;
+  const base = parseIsoDate(dateStr) || parseIsoDate(getLocalTodayIso())!;
   const copy = new Date(base.getTime());
   copy.setUTCDate(copy.getUTCDate() + Math.round(days));
   return toIsoDate(copy);
@@ -63,7 +64,7 @@ export function computeCampaignDerived(
   settings: FinancialSettings,
   refDateIso?: string
 ): CampaignDerived {
-  const todayIso = refDateIso || new Date().toISOString().slice(0, 10);
+  const todayIso = refDateIso || getLocalTodayIso();
   const fx = settings.usdToBdtRate > 0 ? settings.usdToBdtRate : 145;
   const capUsd =
     campaign.budgetCapUsd > 0 ? campaign.budgetCapUsd : settings.defaultBudgetCapUsd || 21;

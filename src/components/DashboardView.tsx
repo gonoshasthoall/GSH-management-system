@@ -48,10 +48,12 @@ import type {
 import { getCopy, localizeCampaignType, localizeModule } from '../lib/i18n';
 import {
   formatBdt,
+  formatDateShort,
   formatDateTime,
   formatMoney,
   formatNumber,
   formatUsd,
+  getLocalTodayIso,
   toLocaleDigits,
 } from '../lib/format';
 import { computeCampaignDerived } from '../lib/calculations';
@@ -69,6 +71,7 @@ interface DashboardViewProps {
   currencyView: CurrencyView;
   isAdmin: boolean;
   userName: string | null;
+  todayIso?: string;
   onNavigate: (tab: NavSection) => void;
   onOpenAdminTab: (tab: AdminTab) => void;
   onQuickAddCampaign: () => void;
@@ -87,6 +90,7 @@ export function DashboardView({
   currencyView,
   isAdmin,
   userName,
+  todayIso: todayIsoProp,
   onNavigate,
   onOpenAdminTab,
   onQuickAddCampaign,
@@ -94,6 +98,7 @@ export function DashboardView({
   onQuickAddAppointment,
 }: DashboardViewProps) {
   const t = getCopy(language);
+  const todayIso = todayIsoProp || getLocalTodayIso();
   const [range, setRange] = useState<'6m' | '3m'>('6m');
   const fx = settings.usdToBdtRate;
   const isDollar = currencyView === 'usd';
@@ -127,7 +132,7 @@ export function DashboardView({
       const group = campaigns.filter((c) => c.campaignType === type);
       const spendUsd = group.reduce((s, c) => s + c.spendUsd, 0);
       const remainingUsd = group.reduce(
-        (s, c) => s + computeCampaignDerived(c, settings).remainingUsd,
+        (s, c) => s + computeCampaignDerived(c, settings, todayIso).remainingUsd,
         0
       );
       const doneGroup = group.filter((c) => c.billStatus === 'done');
@@ -152,13 +157,22 @@ export function DashboardView({
     ).length;
     const pending7dCount = campaigns.filter((c) => {
       if (c.billStatus === 'done' && c.boostDone) return false;
-      const d = computeCampaignDerived(c, settings);
+      const d = computeCampaignDerived(c, settings, todayIso);
       return d.daysLeft <= -5;
     }).length;
     const alert1dCount = campaigns.filter((c) => {
-      const d = computeCampaignDerived(c, settings);
+      const d = computeCampaignDerived(c, settings, todayIso);
       return d.daysLeft >= -1 && d.daysLeft <= 1;
     }).length;
+    const dueTodayCount = campaigns.filter(
+      (c) => computeCampaignDerived(c, settings, todayIso).alertState === 'today'
+    ).length;
+    const updatedTodayCount = campaigns.filter(
+      (c) => (c.updatedAt || '').slice(0, 10) === todayIso || c.startDate === todayIso || c.boostDoneDate === todayIso
+    ).length;
+    const paymentsTodayCount = payments.filter(
+      (p) => p.paidDate === todayIso || p.dueDate === todayIso || (p.updatedAt || '').slice(0, 10) === todayIso
+    ).length;
 
     // Team-wise Boost Status & Sources
     const teamMap = new Map<
@@ -206,7 +220,7 @@ export function DashboardView({
       if (c.boostDone) row.boostDone += 1;
       if (c.billStatus === 'done') row.billDone += 1;
 
-      const d = computeCampaignDerived(c, settings);
+      const d = computeCampaignDerived(c, settings, todayIso);
       if (!(c.billStatus === 'done' && c.boostDone) && d.daysLeft <= -5) row.pending7d += 1;
       if (d.daysLeft >= -1 && d.daysLeft <= 1) row.alert1d += 1;
 
@@ -246,6 +260,9 @@ export function DashboardView({
       partialCount: payments.filter((p) => p.status === 'partial').length,
       pendingCount: payments.filter((p) => p.status === 'pending').length,
       breakdown,
+      dueTodayCount,
+      updatedTodayCount,
+      paymentsTodayCount,
       boostSummary: {
         total: totalCampaigns,
         boostDone: boostDoneCount,
@@ -259,7 +276,7 @@ export function DashboardView({
       teamWise,
       teamSize,
     };
-  }, [campaigns, payments, fx, settings]);
+  }, [campaigns, payments, fx, settings, todayIso]);
 
   const smsChartData = useMemo(
     () =>
@@ -325,9 +342,13 @@ export function DashboardView({
             <GshLogo size="lg" className="hidden sm:flex" />
             <div className="min-w-0">
               <div className="text-xs font-medium text-emerald-200/90 flex items-center gap-2 flex-wrap">
+                <span className="font-semibold text-white tabular-nums">
+                  {language === 'bn' ? 'আজ (Today):' : 'Today:'} {formatDateShort(todayIso, language)}
+                </span>
+                <span aria-hidden="true">·</span>
                 <span>{toLocaleDigits(settings.fiscalYear, language)}</span>
                 <span aria-hidden="true">·</span>
-                <span>{isAdmin ? t.role.admin : t.role.viewer}</span>
+                <span>{isAdmin ? t.role.admin : language === 'bn' ? 'মেম্বার' : 'Member'}</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums">
                   {toLocaleDigits(`$1 = ৳${fx.toFixed(2)}`, language)}
@@ -377,6 +398,26 @@ export function DashboardView({
                 {t.dashboard.openCalculator}
               </button>
             )}
+          </div>
+        </div>
+
+        {/* Auto-synced Today Snapshot Strip */}
+        <div className="relative mt-5 pt-4 border-t border-white/15 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div>
+            <div className="text-emerald-200/80">{language === 'bn' ? 'আজকের তারিখ' : 'Live Date'}</div>
+            <div className="mt-0.5 font-semibold text-white tabular-nums">{formatDateShort(todayIso, language)}</div>
+          </div>
+          <div>
+            <div className="text-emerald-200/80">{language === 'bn' ? 'আজকে শেষ / ডিউ' : 'Ending Today'}</div>
+            <div className="mt-0.5 font-semibold text-amber-200 tabular-nums">{formatNumber(metrics.dueTodayCount, language)}</div>
+          </div>
+          <div>
+            <div className="text-emerald-200/80">{language === 'bn' ? 'আজকে আপডেট ক্যাম্পেইন' : 'Updated Today'}</div>
+            <div className="mt-0.5 font-semibold text-white tabular-nums">{formatNumber(metrics.updatedTodayCount, language)}</div>
+          </div>
+          <div>
+            <div className="text-emerald-200/80">{language === 'bn' ? 'আজকের পেমেন্ট' : 'Payments Today'}</div>
+            <div className="mt-0.5 font-semibold text-white tabular-nums">{formatNumber(metrics.paymentsTodayCount, language)}</div>
           </div>
         </div>
       </section>

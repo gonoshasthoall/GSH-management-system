@@ -1,4 +1,4 @@
-import type { CurrencyView, Language } from '../types/gsh';
+import type { CurrencyView, Language } from '../types/gsh.ts';
 
 const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 
@@ -6,6 +6,17 @@ export function toLocaleDigits(input: string | number, lang: Language = 'en'): s
   const str = String(input);
   if (lang !== 'bn') return str;
   return str.replace(/\d/g, (d) => BN_DIGITS[Number(d)]);
+}
+
+/**
+ * Returns today's date in YYYY-MM-DD using the user's local timezone
+ * (avoids UTC offset mismatches around midnight in Asia/Dhaka UTC+6).
+ */
+export function getLocalTodayIso(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function formatUsd(
@@ -89,32 +100,47 @@ export function formatNumber(value: number, lang: Language = 'en'): string {
   return toLocaleDigits(new Intl.NumberFormat('en-US').format(value), lang);
 }
 
-export function formatDate(dateStr: string | null | undefined, lang: Language = 'en'): string {
-  if (!dateStr) return '—';
-  const parsed = new Date(dateStr.includes('T') ? dateStr : `${dateStr}T00:00:00`);
-  if (Number.isNaN(parsed.getTime())) return toLocaleDigits(dateStr, lang);
-  return new Intl.DateTimeFormat(lang === 'bn' ? 'bn-BD' : 'en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(parsed);
-}
-
+/**
+ * Formats any ISO or YYYY-MM-DD date string strictly as dd/mm/yyyy.
+ */
 export function formatDateShort(dateStr: string | null | undefined, lang: Language = 'en'): string {
   if (!dateStr) return '—';
-  const clean = dateStr.includes('T') ? dateStr.slice(0, 10) : dateStr.trim();
+  const raw = dateStr.trim();
+  // Already dd/mm/yyyy
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(raw)) {
+    return toLocaleDigits(raw, lang);
+  }
+  const clean = raw.includes('T') ? raw.slice(0, 10) : raw;
   const parts = clean.split('-');
-  if (parts.length !== 3) return toLocaleDigits(dateStr, lang);
-  return toLocaleDigits(`${parts[2]}/${parts[1]}/${parts[0]}`, lang);
+  if (parts.length === 3 && parts[0].length === 4) {
+    return toLocaleDigits(`${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`, lang);
+  }
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return toLocaleDigits(raw, lang);
+  const d = String(parsed.getDate()).padStart(2, '0');
+  const m = String(parsed.getMonth() + 1).padStart(2, '0');
+  const y = parsed.getFullYear();
+  return toLocaleDigits(`${d}/${m}/${y}`, lang);
 }
 
+/**
+ * Alias outputting strict dd/mm/yyyy format across the entire app.
+ */
+export function formatDate(dateStr: string | null | undefined, lang: Language = 'en'): string {
+  return formatDateShort(dateStr, lang);
+}
+
+/**
+ * Formats an ISO timestamp strictly as "dd/mm/yyyy, HH:mm".
+ */
 export function formatDateTime(iso: string, lang: Language = 'en'): string {
+  if (!iso) return '—';
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return toLocaleDigits(iso, lang);
-  return new Intl.DateTimeFormat(lang === 'bn' ? 'bn-BD' : 'en-GB', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(parsed);
+  const d = String(parsed.getDate()).padStart(2, '0');
+  const m = String(parsed.getMonth() + 1).padStart(2, '0');
+  const y = parsed.getFullYear();
+  const hh = String(parsed.getHours()).padStart(2, '0');
+  const mm = String(parsed.getMinutes()).padStart(2, '0');
+  return toLocaleDigits(`${d}/${m}/${y}, ${hh}:${mm}`, lang);
 }

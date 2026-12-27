@@ -25,6 +25,7 @@ import {
   RefreshCw,
   Trash2,
   Receipt,
+  Image as ImageIcon,
 } from 'lucide-react';
 import type {
   Appointment,
@@ -48,6 +49,7 @@ import {
   safeTelUrl,
   safeWhatsAppUrl,
 } from '../lib/contactLinks';
+import { compressImageFile, safeInternalUploadUrl } from '../lib/imageUpload';
 import { ExportBar } from './ExportBar';
 import { LiveLinksPanel } from './LiveLinksPanel';
 
@@ -261,6 +263,7 @@ export function BillStatusView({
   isAdmin,
   onToggleBillStatus,
   onOpenReceipt,
+  onOpenBillMessage,
 }: {
   campaigns: Campaign[];
   settings: FinancialSettings;
@@ -269,6 +272,7 @@ export function BillStatusView({
   isAdmin: boolean;
   onToggleBillStatus: (c: Campaign, nextDone: boolean) => void;
   onOpenReceipt?: (c: Campaign) => void;
+  onOpenBillMessage?: (c: Campaign) => void;
 }) {
   const bn = language === 'bn';
   const rate = settings.usdToBdtRate || 145;
@@ -431,18 +435,29 @@ export function BillStatusView({
                       )}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      {isDone && onOpenReceipt ? (
-                        <button
-                          type="button"
-                          onClick={() => onOpenReceipt(c)}
-                          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#103D2B] text-white dark:bg-[#16804A] hover:bg-[#0B2A1E] text-[11px] font-semibold cursor-pointer"
-                        >
-                          <Receipt className="h-3.5 w-3.5" />
-                          {bn ? 'রসিদ' : 'Receipt'}
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-[#8DA39A]">—</span>
-                      )}
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {onOpenBillMessage && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenBillMessage(c)}
+                            title={bn ? 'বিল মেসেজ (বাংলা / English)' : 'Bill Message (Bangla / English)'}
+                            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-[#103D2B]/8 hover:bg-[#103D2B]/15 dark:bg-[#16804A]/20 text-[#103D2B] dark:text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            {bn ? 'মেসেজ' : 'Msg'}
+                          </button>
+                        )}
+                        {isDone && onOpenReceipt && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenReceipt(c)}
+                            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-[#103D2B] text-white dark:bg-[#16804A] hover:bg-[#0B2A1E] text-[11px] font-semibold cursor-pointer"
+                          >
+                            <Receipt className="h-3.5 w-3.5" />
+                            {bn ? 'রসিদ' : 'Receipt'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -809,6 +824,7 @@ export function ContactInfoDirectoryView({
             email: l.email,
             fb: l.facebookId || '',
             post: '',
+            avatarUrl: l.avatarUrl || '',
           }))
         : campaigns.map((c) => ({
             id: c.id,
@@ -818,6 +834,7 @@ export function ContactInfoDirectoryView({
             email: c.email || '',
             fb: c.facebookPageLink || '',
             post: c.boostPostLink || '',
+            avatarUrl: '',
           }));
     return list.filter((it) => {
       if (!query) return true;
@@ -887,11 +904,30 @@ export function ContactInfoDirectoryView({
           const fbHref = safeFacebookUrl(it.fb);
           const postHref = safeExternalUrl(it.post);
 
+          const avatarSrc = safeInternalUploadUrl(it.avatarUrl);
+          const initials = it.name
+            .split(/\s+/)
+            .slice(0, 2)
+            .map((w) => w[0] || '')
+            .join('')
+            .toUpperCase();
+
           return (
             <div key={it.id} className="rounded-2xl bg-white dark:bg-[#121E19] border border-[#172B24]/8 dark:border-[#23372F] p-4 space-y-3">
-              <div>
-                <div className="font-semibold text-sm">{it.name}</div>
-                <div className="text-xs text-[#6B7F77] mt-0.5">{it.sub}</div>
+              <div className="flex items-center gap-3">
+                {tab === 'leaders' && (
+                  <div className="h-11 w-11 rounded-xl overflow-hidden bg-[#103D2B]/10 dark:bg-[#16804A]/20 flex items-center justify-center shrink-0 text-xs font-bold text-[#103D2B] dark:text-emerald-300">
+                    {avatarSrc ? (
+                      <img src={avatarSrc} alt={it.name} className="h-full w-full object-cover" />
+                    ) : (
+                      <span>{initials || 'TL'}</span>
+                    )}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="font-semibold text-sm truncate">{it.name}</div>
+                  <div className="text-xs text-[#6B7F77] mt-0.5 truncate">{it.sub}</div>
+                </div>
               </div>
               <div className="space-y-1 text-xs text-[#395047] dark:text-[#C5D5CE]">
                 {it.phone && <div>{it.phone}</div>}
@@ -952,7 +988,7 @@ export function AddMemberView({
   isAdmin: boolean;
   onAddCampaign: () => void;
   onAddTeamLeader: () => void;
-  onCreateUser: (payload: { name: string; email: string; phone?: string; facebookId?: string; password: string; role: UserRole; department: string }) => Promise<void>;
+  onCreateUser: (payload: { name: string; email: string; phone?: string; facebookId?: string; password: string; role: UserRole; department: string; avatarDataUrl?: string }) => Promise<void>;
   onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }) {
   const bn = language === 'bn';
@@ -963,7 +999,21 @@ export function AddMemberView({
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<UserRole>('viewer');
   const [department, setDepartment] = useState('Operations');
+  const [avatarDataUrl, setAvatarDataUrl] = useState('');
+  const [compressingPhoto, setCompressingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const handlePhotoPick = async (file: File) => {
+    setCompressingPhoto(true);
+    try {
+      const compressed = await compressImageFile(file, 480, 0.8);
+      setAvatarDataUrl(compressed);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : bn ? 'ছবি লোড করা যায়নি।' : 'Could not load photo.', 'error');
+    } finally {
+      setCompressingPhoto(false);
+    }
+  };
 
   if (!isAdmin) {
     return (
@@ -981,13 +1031,23 @@ export function AddMemberView({
     e.preventDefault();
     setSaving(true);
     try {
-      await onCreateUser({ name, email, phone, facebookId, password, role, department });
+      await onCreateUser({
+        name,
+        email,
+        phone,
+        facebookId,
+        password,
+        role,
+        department,
+        ...(avatarDataUrl ? { avatarDataUrl } : {}),
+      });
       setName('');
       setEmail('');
       setPhone('');
       setFacebookId('');
       setPassword('');
       setRole('viewer');
+      setAvatarDataUrl('');
       onNotify(bn ? 'নতুন মেম্বার অ্যাকাউন্ট তৈরি হয়েছে!' : 'New member account created!', 'success');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to add member', 'error');
@@ -1048,8 +1108,66 @@ export function AddMemberView({
         <div className="flex items-center gap-2 pb-3 border-b border-[#172B24]/8 dark:border-[#23372F]">
           <ShieldCheck className="h-5 w-5 text-[#16804A]" />
           <h3 className="text-base font-semibold">
-            {bn ? 'অ্যাপ লগ-ইন মেম্বার (Admin / User) তৈরি করুন' : 'Create App Login Member (Admin / User)'}
+            {bn ? 'অ্যাপ লগ-ইন মেম্বার (Admin / Member) তৈরি করুন' : 'Create App Login Member (Admin / Member)'}
           </h3>
+        </div>
+
+        {/* Member Photo Picker (Camera / Gallery) */}
+        <div className="flex flex-wrap items-center gap-4 p-3.5 rounded-2xl bg-[#F5F7F6] dark:bg-[#1B2B24]">
+          <div className="h-14 w-14 rounded-2xl overflow-hidden bg-[#103D2B]/10 dark:bg-white/10 flex items-center justify-center shrink-0">
+            {avatarDataUrl ? (
+              <img src={avatarDataUrl} alt="Member preview" className="h-full w-full object-cover" />
+            ) : (
+              <Users className="h-6 w-6 text-[#103D2B] dark:text-emerald-300" />
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <div className="text-xs font-semibold text-[#395047] dark:text-[#C5D5CE]">
+              {bn ? 'মেম্বারের ছবি (ক্যামেরা বা গ্যালারি)' : 'Member Photo (Camera or Gallery)'}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white dark:bg-[#121E19] border border-[#172B24]/15 dark:border-[#2B4339] text-[11px] font-semibold cursor-pointer">
+                <Camera className="h-3.5 w-3.5 text-[#16804A]" />
+                {bn ? 'ক্যামেরা' : 'Camera'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="user"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) handlePhotoPick(f);
+                  }}
+                />
+              </label>
+              <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white dark:bg-[#121E19] border border-[#172B24]/15 dark:border-[#2B4339] text-[11px] font-semibold cursor-pointer">
+                <ImageIcon className="h-3.5 w-3.5 text-[#16804A]" />
+                {bn ? 'গ্যালারি' : 'Gallery'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) handlePhotoPick(f);
+                  }}
+                />
+              </label>
+              {avatarDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => setAvatarDataUrl('')}
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-[#D92332] hover:bg-[#D92332]/10 text-[11px] font-semibold cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {bn ? 'বাদ দিন' : 'Remove'}
+                </button>
+              )}
+              {compressingPhoto && <Loader2 className="h-4 w-4 animate-spin text-[#16804A]" />}
+            </div>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1076,7 +1194,7 @@ export function AddMemberView({
           <label className="block space-y-1 text-xs font-medium">
             <span>{bn ? 'ভূমিকা (Role)' : 'Account Role'}</span>
             <select value={role} onChange={(e) => setRole(e.target.value as UserRole)} className="w-full h-11 px-3.5 rounded-xl bg-[#F5F7F6] dark:bg-[#1B2B24] text-sm outline-none border border-transparent focus:border-[#16804A]">
-              <option value="viewer">{bn ? 'User / Viewer (শুধু দেখবে)' : 'User / Viewer (Read-only)'}</option>
+              <option value="viewer">{bn ? 'Member (শুধু দেখবে)' : 'Member (Read-only)'}</option>
               <option value="admin">{bn ? 'Admin (পূর্ণ নিয়ন্ত্রণ)' : 'Admin (Full control)'}</option>
             </select>
           </label>
@@ -1089,7 +1207,7 @@ export function AddMemberView({
         <div className="flex justify-end pt-2">
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || compressingPhoto}
             className="inline-flex items-center gap-2 h-11 px-6 rounded-xl bg-[#103D2B] text-white hover:bg-[#0B2A1E] dark:bg-[#16804A] text-sm font-semibold cursor-pointer disabled:opacity-60"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}

@@ -21,6 +21,7 @@ import type {
 } from './types/gsh';
 import { ApiError, apiRequest, setMemoryAuthToken } from './lib/api';
 import { getCopy } from './lib/i18n';
+import { formatDateTime, getLocalTodayIso } from './lib/format';
 import { AppShell } from './components/AppShell';
 import { DashboardView } from './components/DashboardView';
 import { CampaignsView } from './components/CampaignsView';
@@ -45,7 +46,11 @@ import {
 } from './components/RecordModals';
 import { OfflineBanner } from './components/OfflineBanner';
 import { ToastStack, type ToastMessage } from './components/Toast';
-import { BoostDoneNotifyModal, type NotifyChannel } from './components/BoostDoneNotifyModal';
+import {
+  BoostDoneNotifyModal,
+  type NotifyChannel,
+  type NotifyMessageKind,
+} from './components/BoostDoneNotifyModal';
 import { BillDoneReceiptModal } from './components/BillDoneReceiptModal';
 import {
   AddMemberView,
@@ -151,9 +156,10 @@ export default function App() {
     open: false,
     item: null,
   });
+  const [todayIso, setTodayIso] = useState<string>(() => getLocalTodayIso());
   const [receiptPreview, setReceiptPreview] = useState<{ url: string; title: string } | null>(null);
   const [receiptCampaign, setReceiptCampaign] = useState<Campaign | null>(null);
-  const [notifyCampaign, setNotifyCampaign] = useState<Campaign | null>(null);
+  const [notifyState, setNotifyState] = useState<{ campaign: Campaign; kind: NotifyMessageKind } | null>(null);
   const seenNotifIdsRef = useRef<Set<string> | null>(null);
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
@@ -244,6 +250,32 @@ export default function App() {
   useEffect(() => {
     checkAuthMeta();
   }, [checkAuthMeta]);
+
+  // Automatic local-midnight "Today" rollover sync (keeps KPIs, due dates & alerts up to date)
+  useEffect(() => {
+    const checkRollover = () => {
+      const nextToday = getLocalTodayIso();
+      setTodayIso((prev) => {
+        if (prev !== nextToday) {
+          if (currentUser) loadBootstrap();
+          return nextToday;
+        }
+        return prev;
+      });
+    };
+    const interval = window.setInterval(checkRollover, 60_000);
+    const onFocus = () => checkRollover();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkRollover();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [currentUser, loadBootstrap]);
 
   // Read-only expiring share link viewer (?snapshot=<token>)
   useEffect(() => {
@@ -365,6 +397,8 @@ export default function App() {
     token: string;
     needsAdminSetup: boolean;
     envPasscodeConfigured: boolean;
+    autoAssignedRole?: UserRole;
+    matchedRecordType?: 'first_admin' | 'admin_allowlist' | 'team_leader' | 'campaign_member' | 'member';
   }) => {
     setMemoryAuthToken(res.token);
     setCurrentUser(res.user);
@@ -374,12 +408,31 @@ export default function App() {
     });
     setActiveNav('home');
     setAdminRefreshTick((n) => n + 1);
-    notify(
+    const roleLabel =
       res.user.role === 'admin'
-        ? `${t.toasts.signedInAdmin} (${res.user.name})`
-        : `${t.toasts.signedInViewer} ${res.user.name}`,
-      'success'
-    );
+        ? language === 'bn'
+          ? 'অ্যাডমিন'
+          : 'Admin'
+        : language === 'bn'
+        ? 'মেম্বার'
+        : 'Member';
+    if (res.autoAssignedRole) {
+      notify(
+        language === 'bn'
+          ? `অ্যাকাউন্ট তৈরি ও অটো সাইন ইন সম্পন্ন (${roleLabel}): ${res.user.name}`
+          : `Account created & auto signed in as ${roleLabel}: ${res.user.name}`,
+        'success'
+      );
+    } else {
+      notify(
+        res.user.role === 'admin'
+          ? `${t.toasts.signedInAdmin} (${res.user.name})`
+          : language === 'bn'
+          ? `মেম্বার হিসেবে সাইন ইন হয়েছে: ${res.user.name}`
+          : `Signed in as Member: ${res.user.name}`,
+        'success'
+      );
+    }
     loadBootstrap();
   };
 
@@ -480,7 +533,7 @@ export default function App() {
       setAdminRefreshTick((n) => n + 1);
       await loadBootstrap();
       if (nextDone) {
-        setNotifyCampaign(res.campaign);
+        setNotifyState({ campaign: res.campaign, kind: 'boost_done' });
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : t.app.unableToLoad, 'error');
@@ -562,7 +615,7 @@ export default function App() {
         body: JSON.stringify({
           status: 'paid',
           paidUsd: payment.amountUsd,
-          paidDate: new Date().toISOString().slice(0, 10),
+          paidDate: getLocalTodayIso(),
         }),
       });
       notify(`${payment.invoiceNo} ${t.toasts.paymentMarkedPaid}`, 'success');
@@ -607,6 +660,7 @@ export default function App() {
     department: string;
     role: UserRole;
     password: string;
+    avatarDataUrl?: string;
   }) => {
     try {
       await apiRequest('/api/admin/users', { method: 'POST', body: JSON.stringify(payload) });
@@ -673,7 +727,7 @@ export default function App() {
               {snapshotData && (
                 <p className="text-xs text-emerald-100/80 mt-1">
                   Shared by {snapshotData.createdByName} · Expires{' '}
-                  {new Date(snapshotData.expiresAt).toLocaleString()}
+                  {formatDateTime(snapshotData.expiresAt, 'en')}
                 </p>
               )}
             </div>
@@ -877,6 +931,7 @@ export default function App() {
                 currencyView={currencyView}
                 isAdmin={isAdmin}
                 userName={currentUser.name}
+                todayIso={todayIso}
                 onNavigate={setActiveNav}
                 onOpenAdminTab={openAdminTab}
                 onQuickAddCampaign={() => setCampaignModal({ open: true, item: null })}
@@ -899,7 +954,7 @@ export default function App() {
                 onToggleBillStatus={toggleCampaignBillStatus}
                 onToggleBoostDone={toggleCampaignBoostDone}
                 onToggleChecklist={toggleCampaignChecklist}
-                onOpenNotifyModal={(item) => setNotifyCampaign(item)}
+                onOpenNotifyModal={(item) => setNotifyState({ campaign: item, kind: 'boost_done' })}
                 onOpenReceipt={(item) => setReceiptCampaign(item)}
                 onNavigate={setActiveNav}
               />
@@ -944,7 +999,7 @@ export default function App() {
                 onEditCampaign={(item) => setCampaignModal({ open: true, item })}
                 onToggleBillStatus={toggleCampaignBillStatus}
                 onToggleBoostDone={toggleCampaignBoostDone}
-                onOpenNotifyModal={(item) => setNotifyCampaign(item)}
+                onOpenNotifyModal={(item) => setNotifyState({ campaign: item, kind: 'boost_done' })}
               />
             )}
 
@@ -956,7 +1011,7 @@ export default function App() {
                 currencyView={currencyView}
                 isAdmin={isAdmin}
                 onToggleBoostDone={toggleCampaignBoostDone}
-                onOpenNotifyModal={(item) => setNotifyCampaign(item)}
+                onOpenNotifyModal={(item) => setNotifyState({ campaign: item, kind: 'boost_done' })}
                 onEditCampaign={(item) => setCampaignModal({ open: true, item })}
               />
             )}
@@ -970,6 +1025,7 @@ export default function App() {
                 isAdmin={isAdmin}
                 onToggleBillStatus={toggleCampaignBillStatus}
                 onOpenReceipt={(item) => setReceiptCampaign(item)}
+                onOpenBillMessage={(item) => setNotifyState({ campaign: item, kind: 'bill_message' })}
               />
             )}
 
@@ -1214,10 +1270,11 @@ export default function App() {
       />
 
       <BoostDoneNotifyModal
-        campaign={notifyCampaign}
+        campaign={notifyState?.campaign || null}
+        initialKind={notifyState?.kind || 'boost_done'}
         settings={settings}
         language={language}
-        onClose={() => setNotifyCampaign(null)}
+        onClose={() => setNotifyState(null)}
         onLogChannel={logBoostDoneNotifyChannel}
         onNotifyToast={notify}
       />
