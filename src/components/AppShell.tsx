@@ -95,11 +95,16 @@ export function AppShell({
   const isAdmin = currentUser?.role === 'admin';
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const primaryTabs: Array<{ id: NavSection; label: string; Icon: typeof Home }> = [
+  const primaryTabs: Array<{ id: NavSection; label: string; shortLabel?: string; Icon: typeof Home }> = [
     { id: 'home', label: t.nav.home, Icon: Home },
     { id: 'campaigns', label: t.nav.campaigns, Icon: Megaphone },
     { id: 'payments', label: t.nav.payments, Icon: Wallet },
-    { id: 'appointments', label: t.nav.appointments, Icon: CalendarDays },
+    {
+      id: 'calculator',
+      label: t.nav.calculator,
+      shortLabel: language === 'bn' ? 'ক্যালকুলেটর' : 'Calculator',
+      Icon: Calculator,
+    },
     { id: 'profile', label: t.nav.profile, Icon: UserCircle2 },
   ];
 
@@ -110,11 +115,11 @@ export function AppShell({
     { id: 'bill_done_summary', label: bn ? 'বিল ডান সারসংক্ষেপ' : 'Bill Done Summary', Icon: PieChart },
     { id: 'whole_app_sync', label: bn ? 'পুরো অ্যাপ আপডেট (লিংক)' : 'Link Data for Whole App Update', Icon: Layers },
     { id: 'add_member', label: bn ? 'নতুন সদস্য (Add Member)' : 'Add Member', Icon: UserPlus },
+    { id: 'appointments', label: t.nav.appointments, Icon: CalendarDays },
     { id: 'sms_leads', label: bn ? 'SMS / লিডস' : 'SMS/Leads', Icon: MessageSquare },
     { id: 'contact_info', label: bn ? 'যোগাযোগ তথ্য' : 'Contact Info', Icon: PhoneCall },
     { id: 'problem_log', label: t.nav.problemLog, Icon: ClipboardCheck },
     { id: 'team_leaders', label: t.nav.teamLeaders, Icon: UserCheck },
-    { id: 'calculator', label: t.nav.calculator, Icon: Calculator },
     { id: 'reports', label: t.nav.reports, Icon: BarChart3 },
   ];
 
@@ -455,7 +460,7 @@ export function AppShell({
         className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-[#121E19]/95 backdrop-blur-md border-t border-[#172B24]/10 dark:border-[#23372F] pb-safe"
       >
         <div className="grid grid-cols-5 h-16 items-center px-1">
-          {primaryTabs.map(({ id, label, Icon }) => {
+          {primaryTabs.map(({ id, label, shortLabel, Icon }) => {
             const active = activeNav === id;
             return (
               <button
@@ -475,8 +480,8 @@ export function AppShell({
                 >
                   <Icon className="h-[19px] w-[19px]" strokeWidth={active ? 2.2 : 1.75} />
                 </span>
-                <span className={`text-[10px] leading-none truncate max-w-[68px] ${active ? 'font-semibold' : 'font-medium'}`}>
-                  {label}
+                <span className={`text-[10px] leading-none truncate max-w-[72px] ${active ? 'font-semibold' : 'font-medium'}`}>
+                  {shortLabel || label}
                 </span>
               </button>
             );

@@ -10,6 +10,7 @@ import {
   Trash2,
   Lock,
   Search,
+  FolderArchive,
 } from 'lucide-react';
 import type {
   AdminTab,
@@ -23,7 +24,7 @@ import type {
 import { getCopy, localizeAction, localizeModule } from '../lib/i18n';
 import { formatBdt, formatDateTime, formatNumber } from '../lib/format';
 import { calculateDollarRateBreakdown } from '../lib/calculations';
-import { apiRequest, downloadProtectedCsv } from '../lib/api';
+import { apiRequest, downloadProtectedCsv, downloadSourceProjectZip } from '../lib/api';
 
 interface AdminConsoleViewProps {
   activeTab: AdminTab;
@@ -195,6 +196,23 @@ export function AdminConsoleView({
     try {
       await downloadProtectedCsv(type);
       onNotify(t.toasts.exportDone, 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : t.app.unableToLoad, 'error');
+    } finally {
+      setExportingType(null);
+    }
+  };
+
+  const handleDownloadSourceZip = async () => {
+    setExportingType('source_zip');
+    try {
+      await downloadSourceProjectZip();
+      onNotify(
+        language === 'bn'
+          ? 'VS Code প্রজেক্ট ZIP ডাউনলোড হয়েছে!'
+          : 'VS Code project ZIP downloaded!',
+        'success'
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : t.app.unableToLoad, 'error');
     } finally {
@@ -679,6 +697,35 @@ export function AdminConsoleView({
                 </button>
               </div>
             ))}
+          </div>
+
+          <div className="rounded-2xl bg-[#103D2B] text-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h4 className="text-base font-semibold flex items-center gap-2">
+                <FolderArchive className="h-5 w-5 text-emerald-300" />
+                {language === 'bn'
+                  ? 'সম্পূর্ণ কোড (VS Code + Android .APK) .ZIP ডাউনলোড'
+                  : 'Download Full Code (VS Code + Android .APK) .ZIP'}
+              </h4>
+              <p className="text-xs text-emerald-100/85 leading-relaxed">
+                {language === 'bn'
+                  ? 'একটি ZIP ফাইলে সব সোর্স কোড, capacitor.config.json, README-VSCODE.md এবং README-ANDROID-APK.md পাবেন (সিকিউরিটির জন্য লাইভ পাসওয়ার্ড/সেশন বাদে)।'
+                  : 'Includes all source files, capacitor.config.json, README-VSCODE.md, and README-ANDROID-APK.md in one ZIP (live passwords & sessions excluded).'}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={exportingType === 'source_zip'}
+              onClick={handleDownloadSourceZip}
+              className="inline-flex items-center justify-center gap-2 h-11 px-5 rounded-xl bg-white text-[#103D2B] hover:bg-emerald-50 text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              <FileDown className="h-4 w-4" />
+              {exportingType === 'source_zip'
+                ? t.common.loading
+                : language === 'bn'
+                ? 'প্রজেক্ট ZIP ডাউনলোড'
+                : 'Download .ZIP'}
+            </button>
           </div>
 
           <button

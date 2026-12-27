@@ -49,6 +49,7 @@ import {
   safeWhatsAppUrl,
 } from '../lib/contactLinks';
 import { ExportBar } from './ExportBar';
+import { LiveLinksPanel } from './LiveLinksPanel';
 
 function fmtCurrency(usd: number, rate: number, currencyView: CurrencyView, lang: Language) {
   return currencyView === 'usd'
@@ -1252,6 +1253,14 @@ export function WholeAppSyncView({
           {bn ? 'ম্যালওয়্যার ও SSRF সুরক্ষিত' : 'Security Verified'}
         </div>
       </div>
+
+      {/* Real-Time Live Links (Auto + Manual Sync) */}
+      <LiveLinksPanel
+        language={language}
+        isAdmin={isAdmin}
+        onSynced={onApplied}
+        onNotify={onNotify}
+      />
 
       {/* Export Bar */}
       <section className="rounded-3xl bg-white dark:bg-[#121E19] border border-[#172B24]/8 dark:border-[#23372F] p-5 space-y-3">

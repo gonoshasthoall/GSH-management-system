@@ -329,3 +329,22 @@ export interface OAuthProvidersStatus {
   google: boolean;
   facebook: boolean;
 }
+
+export type LiveLinkSourceType = 'meta_sheet' | 'google_sheet' | 'google_drive' | 'csv_json_url';
+
+export interface LiveLinkSource {
+  id: string;
+  name: string;
+  sourceType: LiveLinkSourceType;
+  url: string;
+  updateMode: 'merge' | 'replace';
+  autoSyncEnabled: boolean;
+  intervalMinutes: 5 | 15 | 30 | 60;
+  lastSyncAt: string | null;
+  lastSyncStatus: 'idle' | 'ok' | 'error';
+  lastSyncSummary: string;
+  lastSyncError: string;
+  createdAt: string;
+  createdByName: string;
+}
+

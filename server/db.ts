@@ -10,6 +10,7 @@ import type {
   Campaign,
   CampaignType,
   FinancialSettings,
+  LiveLinkSource,
   ManagedUser,
   MonthlyMetric,
   NotificationItem,
@@ -49,6 +50,7 @@ export interface GshDatabase {
   auditLogs: AuditLog[];
   notifications: NotificationItem[];
   shareSnapshots?: ShareSnapshotPayload[];
+  liveLinks?: LiveLinkSource[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -1239,6 +1241,7 @@ function normalizeDb(raw: Partial<GshDatabase>): GshDatabase {
     auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : seed.auditLogs,
     notifications: Array.isArray(raw.notifications) ? raw.notifications : seed.notifications,
     shareSnapshots: Array.isArray(raw.shareSnapshots) ? raw.shareSnapshots : [],
+    liveLinks: Array.isArray(raw.liveLinks) ? raw.liveLinks : [],
   };
 }
 

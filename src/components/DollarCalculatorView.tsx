@@ -59,6 +59,11 @@ export function DollarCalculatorView({
   const [dollarForBoost, setDollarForBoost] = useState<number | null>(null);
   const [dollarCutUsd, setDollarCutUsd] = useState(10);
 
+  // Instant Two-Way Dollar ($) ↔ Taka (৳) Converter state
+  const [quickUsdStr, setQuickUsdStr] = useState<string>('21');
+  const [quickBdtStr, setQuickBdtStr] = useState<string>('');
+  const [quickLastEdited, setQuickLastEdited] = useState<'usd' | 'bdt'>('usd');
+
   // Multi-ad add row form (Admin)
   const [newRowName, setNewRowName] = useState('');
   const [newRowDays, setNewRowDays] = useState(7);
@@ -97,6 +102,24 @@ export function DollarCalculatorView({
   const dailyTaka = round2(dailyDollar * effectiveRate);
   const remainingDollar = round2(Math.max(0, activeBoostDollar - dollarCutUsd));
   const remainingTaka = round2(remainingDollar * effectiveRate);
+
+  const parsedQuickUsd = Math.max(0, parseFloat(quickUsdStr) || 0);
+  const parsedQuickBdt = Math.max(0, parseFloat(quickBdtStr) || 0);
+  const instantUsd =
+    quickLastEdited === 'usd'
+      ? parsedQuickUsd
+      : effectiveRate > 0
+      ? round2(parsedQuickBdt / effectiveRate)
+      : 0;
+  const instantBdt =
+    quickLastEdited === 'bdt'
+      ? parsedQuickBdt
+      : round2(parsedQuickUsd * effectiveRate);
+  const instantBaseOnlyBdt = useCalculatedRate ? round2(instantUsd * mainDollarRate) : instantBdt;
+  const instantVatTaxBdt = useCalculatedRate ? round2(instantBdt - instantBaseOnlyBdt) : 0;
+
+  const displayQuickUsd = quickLastEdited === 'usd' ? quickUsdStr : instantUsd ? String(instantUsd) : '';
+  const displayQuickBdt = quickLastEdited === 'bdt' ? quickBdtStr : instantBdt ? String(instantBdt) : '';
 
   const handleSaveGlobalRate = async () => {
     if (!isAdmin) return;
@@ -479,6 +502,153 @@ export function DollarCalculatorView({
         </div>
       ) : (
         <>
+      {/* Instant Dollar ($) ↔ Taka (৳) Calculator */}
+      <section className="rounded-3xl bg-white dark:bg-[#121E19] border border-[#16804A]/25 dark:border-emerald-500/25 p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#172B24]/7 dark:border-[#23372F]">
+          <div>
+            <h3 className="text-base font-semibold flex items-center gap-2 text-[#103D2B] dark:text-emerald-300">
+              <ArrowLeftRight className="h-4.5 w-4.5 text-[#16804A]" />
+              {language === 'bn'
+                ? 'ডলার ($) → টাকা (৳) তাৎক্ষণিক হিসাব'
+                : 'Instant Dollar ($) ↔ Taka (৳) Calculator'}
+            </h3>
+            <p className="text-xs text-[#5B6F67] dark:text-[#9EB3AA] mt-0.5 tabular-nums">
+              {language === 'bn'
+                ? `ডলার বা টাকার পরিমাণ লিখলেই সাথে সাথে হিসাব হবে · বর্তমান রেট: $1 = ৳${toLocaleDigits(effectiveRate.toFixed(2), language)}`
+                : `Type either Dollar or Taka to convert instantly · Live rate: $1 = ৳${effectiveRate.toFixed(2)}`}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {[5, 10, 20, 21, 50, 100].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => {
+                  setQuickLastEdited('usd');
+                  setQuickUsdStr(String(preset));
+                }}
+                className={`h-8 px-2.5 rounded-lg text-xs font-semibold tabular-nums cursor-pointer transition-colors ${
+                  quickLastEdited === 'usd' && parsedQuickUsd === preset
+                    ? 'bg-[#103D2B] text-white dark:bg-[#16804A]'
+                    : 'bg-[#F5F7F6] dark:bg-[#1B2B24] text-[#395047] dark:text-[#C5D5CE] hover:bg-[#16804A]/15'
+                }`}
+              >
+                ${toLocaleDigits(preset, language)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+          <label className="md:col-span-4 space-y-1.5 text-xs font-semibold">
+            <span className="text-[#5B6F67] dark:text-[#9EB3AA]">
+              {language === 'bn' ? 'ডলার লিখুন ($ USD)' : 'Enter Dollar ($ USD)'}
+            </span>
+            <div className="relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-base font-bold text-[#103D2B] dark:text-emerald-300">
+                $
+              </span>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                inputMode="decimal"
+                placeholder="0.00"
+                value={displayQuickUsd}
+                onChange={(e) => {
+                  setQuickLastEdited('usd');
+                  setQuickUsdStr(e.target.value);
+                }}
+                className="w-full h-13 pl-8 pr-4 rounded-2xl bg-[#D99A22]/12 dark:bg-amber-500/15 border border-[#D99A22]/35 focus:border-[#D99A22] text-lg font-bold tabular-nums outline-none"
+              />
+            </div>
+          </label>
+
+          <div className="md:col-span-1 flex justify-center pt-0 md:pt-5">
+            <button
+              type="button"
+              onClick={() => {
+                if (quickLastEdited === 'usd') {
+                  setQuickLastEdited('bdt');
+                  setQuickBdtStr(instantBdt ? String(instantBdt) : '');
+                } else {
+                  setQuickLastEdited('usd');
+                  setQuickUsdStr(instantUsd ? String(instantUsd) : '');
+                }
+              }}
+              aria-label={c.swapLabel}
+              className="h-10 w-10 rounded-full bg-[#103D2B]/10 dark:bg-[#16804A]/20 text-[#103D2B] dark:text-emerald-300 flex items-center justify-center hover:bg-[#103D2B]/20 cursor-pointer"
+            >
+              <ArrowLeftRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          <label className="md:col-span-4 space-y-1.5 text-xs font-semibold">
+            <span className="text-[#5B6F67] dark:text-[#9EB3AA]">
+              {language === 'bn' ? 'মোট টাকা (৳ BDT)' : 'Total Taka (৳ BDT)'}
+            </span>
+            <div className="relative">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-base font-bold text-[#16804A] dark:text-emerald-300">
+                ৳
+              </span>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                inputMode="decimal"
+                placeholder="0.00"
+                value={displayQuickBdt}
+                onChange={(e) => {
+                  setQuickLastEdited('bdt');
+                  setQuickBdtStr(e.target.value);
+                }}
+                className="w-full h-13 pl-8 pr-4 rounded-2xl bg-[#16804A]/10 dark:bg-emerald-500/15 border border-[#16804A]/35 focus:border-[#16804A] text-lg font-bold tabular-nums outline-none"
+              />
+            </div>
+          </label>
+
+          <div className="md:col-span-3 md:pt-5">
+            <button
+              type="button"
+              onClick={() => {
+                setDollarForBoost(instantUsd);
+                onNotify(
+                  language === 'bn'
+                    ? `${formatUsd(instantUsd, language, false, true)} বুস্ট ক্যালকুলেটরে বসানো হয়েছে`
+                    : `${formatUsd(instantUsd, 'en', false, true)} applied to Boost Calculator`,
+                  'info'
+                );
+              }}
+              className="w-full h-13 px-4 rounded-2xl bg-[#103D2B] text-white dark:bg-[#16804A] hover:bg-[#0B2A1E] text-xs font-bold cursor-pointer transition-colors"
+            >
+              {language === 'bn' ? 'বুস্ট হিসাবে বসান' : 'Use in Boost Calc'}
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-[#103D2B] text-white px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] text-emerald-100/80">
+              {language === 'bn' ? 'চূড়ান্ত হিসাব (রেটসহ)' : 'Final Result (with active rate)'}
+            </div>
+            <div className="mt-0.5 text-2xl sm:text-3xl font-bold tabular-nums">
+              {formatUsd(instantUsd, language, false, true)} = {formatBdt(instantBdt, language, false, true)}
+            </div>
+          </div>
+          {useCalculatedRate && (
+            <div className="text-xs text-emerald-100/90 tabular-nums space-y-0.5 sm:text-right">
+              <div>
+                {language === 'bn' ? 'মূল রেট' : 'Base'}: {formatBdt(instantBaseOnlyBdt, language, false, true)}
+              </div>
+              <div>
+                {language === 'bn' ? 'ভ্যাট + ট্যাক্স' : 'VAT + Tax'} (
+                {toLocaleDigits((vatRatePercent + taxRatePercent).toFixed(1), language)}%):{' '}
+                {formatBdt(instantVatTaxBdt, language, false, true)}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* Main 2-column grid: Quick Ad Calculator + Rate Settings */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

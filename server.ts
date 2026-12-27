@@ -27,6 +27,8 @@ import type {
   CampaignChannel,
   CampaignStatus,
   CampaignType,
+  LiveLinkSource,
+  LiveLinkSourceType,
   ManagedUser,
   Payment,
   PaymentMethod,
@@ -39,7 +41,12 @@ import type {
 import { calculateDollarRateBreakdown, round2 } from './src/lib/calculations.ts';
 import { DEFAULT_CURRENCY_RATES } from './src/lib/currencies.ts';
 import { normalizePhoneKey } from './src/lib/contactLinks.ts';
-import { analyzeImportInput, analyzeWholeAppInput } from './server/smartImport.ts';
+import {
+  analyzeImportInput,
+  analyzeWholeAppInput,
+  assertSafeRemoteUrl,
+} from './server/smartImport.ts';
+import { buildSourceProjectZip } from './server/zipBuilder.ts';
 import {
   OAUTH_STATE_COOKIE_NAME,
   consumeOAuthState,
@@ -2964,6 +2971,422 @@ async function startServer(): Promise<void> {
     }
   );
 
+  const applyWholeAppDataset = (
+    db: ReturnType<typeof getDb>,
+    params: {
+      importMode: 'merge' | 'replace';
+      campaignsIn: Record<string, unknown>[];
+      paymentsIn: Record<string, unknown>[];
+      teamLeadersIn: Record<string, unknown>[];
+      appointmentsIn: Record<string, unknown>[];
+      settingsPatch: Record<string, unknown> | null;
+      actorName: string;
+      actorEmail: string;
+      actorRole: UserRole;
+      auditLabel?: string;
+    }
+  ) => {
+    const {
+      importMode,
+      campaignsIn,
+      paymentsIn,
+      teamLeadersIn,
+      appointmentsIn,
+      settingsPatch,
+      actorName,
+      actorEmail,
+      actorRole,
+      auditLabel,
+    } = params;
+
+    let backupFilename = '';
+    if (importMode === 'replace') {
+      backupFilename = createBackupSnapshot(db, 'pre-replace');
+    }
+
+    const nowIso = new Date().toISOString();
+    const today = nowIso.slice(0, 10);
+    const counts = {
+      campaignsAdded: 0,
+      campaignsUpdated: 0,
+      paymentsAdded: 0,
+      paymentsUpdated: 0,
+      teamLeadersAdded: 0,
+      teamLeadersUpdated: 0,
+      appointmentsAdded: 0,
+      appointmentsUpdated: 0,
+      settingsUpdated: false,
+    };
+
+    const buildCampaign = (r: Record<string, unknown>, existing?: Campaign): Campaign => {
+      const spendUsd =
+        r.spendUsd !== undefined ? finiteNonNeg(r.spendUsd) : existing?.spendUsd || 0;
+      const budgetCapUsd =
+        r.budgetCapUsd !== undefined && finiteNonNeg(r.budgetCapUsd) > 0
+          ? finiteNonNeg(r.budgetCapUsd)
+          : existing?.budgetCapUsd || db.settings.defaultBudgetCapUsd || 21;
+      const dollarExtendedUsd =
+        r.dollarExtendedUsd !== undefined
+          ? finiteNonNeg(r.dollarExtendedUsd)
+          : existing?.dollarExtendedUsd || 0;
+      const campaignType: CampaignType =
+        r.campaignType === 'old' || r.campaignType === 'other' || r.campaignType === 'new'
+          ? r.campaignType
+          : existing?.campaignType || 'new';
+      const billStatus: BillStatus =
+        r.billStatus === 'done' || r.billStatus === 'pending'
+          ? r.billStatus
+          : existing?.billStatus || 'pending';
+      const smsLeads =
+        r.smsLeads !== undefined || r.leads !== undefined
+          ? finiteInt(r.smsLeads ?? r.leads)
+          : existing?.smsLeads || existing?.leads || 0;
+      const name = cleanStr(r.name, 120) || existing?.name || 'Untitled';
+      const boostDone =
+        typeof r.boostDone === 'boolean' ? r.boostDone : existing?.boostDone || false;
+      return {
+        id: existing?.id || cleanStr(r.id, 40) || `cmp-${crypto.randomUUID().slice(0, 8)}`,
+        code:
+          cleanStr(r.code, 30) ||
+          existing?.code ||
+          `GSH-${String(db.campaigns.length + counts.campaignsAdded + 1).padStart(3, '0')}`,
+        name,
+        nameBn: cleanStr(r.nameBn, 160) || existing?.nameBn || name,
+        mobileNo: cleanStr(r.mobileNo, 30) || existing?.mobileNo || '',
+        email: cleanStr(r.email, 160) || existing?.email || '',
+        teamLeader: cleanStr(r.teamLeader, 80) || existing?.teamLeader || actorName,
+        boostNo: cleanStr(r.boostNo, 30) || existing?.boostNo || '1st Boost',
+        boostFrom: cleanStr(r.boostFrom, 80) || existing?.boostFrom || '',
+        boostRequestDate:
+          cleanStr(r.boostRequestDate, 20) || existing?.boostRequestDate || '',
+        joiningDate: cleanStr(r.joiningDate, 20) || existing?.joiningDate || '',
+        gender:
+          r.gender === 'Male' || r.gender === 'Female' || r.gender === 'Other'
+            ? r.gender
+            : existing?.gender || '',
+        campaignType,
+        adType: cleanStr(r.adType, 60) || existing?.adType || 'SMS / Messages',
+        resultsRaw: cleanStr(r.resultsRaw, 60) || existing?.resultsRaw || String(smsLeads),
+        billStatus,
+        boostDone,
+        boostDoneDate: boostDone ? cleanStr(r.boostDoneDate, 20) || existing?.boostDoneDate || today : null,
+        websiteDone:
+          typeof r.websiteDone === 'boolean' ? r.websiteDone : existing?.websiteDone || false,
+        googleFormDone:
+          typeof r.googleFormDone === 'boolean'
+            ? r.googleFormDone
+            : existing?.googleFormDone || false,
+        boostStatus: BOOST_STATUSES.includes(r.boostStatus as BoostUpdateStatus)
+          ? (r.boostStatus as BoostUpdateStatus)
+          : existing?.boostStatus || 'active',
+        channel: CAMPAIGN_CHANNELS.includes(r.channel as CampaignChannel)
+          ? (r.channel as CampaignChannel)
+          : existing?.channel || 'Meta Ads',
+        status: billStatus === 'done' ? 'completed' : existing?.status || 'active',
+        region: cleanStr(r.region, 80) || existing?.region || 'Dhaka Division',
+        owner: cleanStr(r.owner || r.teamLeader, 80) || existing?.owner || actorName,
+        startDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.startDate || ''))
+          ? String(r.startDate)
+          : existing?.startDate || today,
+        endDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.endDate || ''))
+          ? String(r.endDate)
+          : existing?.endDate || today,
+        hasNoEndDate:
+          typeof r.hasNoEndDate === 'boolean' ? r.hasNoEndDate : existing?.hasNoEndDate || false,
+        boostDateExtendedDays:
+          r.boostDateExtendedDays !== undefined
+            ? finiteInt(r.boostDateExtendedDays)
+            : existing?.boostDateExtendedDays || 0,
+        dollarExtendedUsd,
+        budgetCapUsd,
+        budgetUsd: round2(budgetCapUsd + dollarExtendedUsd),
+        spendUsd,
+        reach: r.reach !== undefined ? finiteInt(r.reach) : existing?.reach || 0,
+        impressions:
+          r.impressions !== undefined ? finiteInt(r.impressions) : existing?.impressions || 0,
+        leads: smsLeads,
+        smsLeads,
+        conversions:
+          r.conversions !== undefined ? finiteInt(r.conversions) : existing?.conversions || 0,
+        problem: cleanStr(r.problem, 300) || existing?.problem || '',
+        solution: cleanStr(r.solution, 300) || existing?.solution || '',
+        facebookPageLink:
+          cleanFbIdOrLink(r.facebookPageLink) || existing?.facebookPageLink || '',
+        boostPostLink: cleanHttpUrl(r.boostPostLink) || existing?.boostPostLink || '',
+        adCreativeId: cleanStr(r.adCreativeId, 60) || existing?.adCreativeId || '',
+        notes: cleanStr(r.notes, 400) || existing?.notes || '',
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+    };
+
+    if (campaignsIn.length > 0) {
+      if (importMode === 'replace') {
+        db.campaigns = [];
+        for (const r of campaignsIn) {
+          if (!cleanStr(r?.name, 120)) continue;
+          db.campaigns.push(buildCampaign(r));
+          counts.campaignsAdded += 1;
+        }
+      } else {
+        for (const r of campaignsIn) {
+          const name = cleanStr(r?.name, 120);
+          if (!name) continue;
+          const id = cleanStr(r?.id, 40);
+          const code = cleanStr(r?.code, 30).toLowerCase();
+          const phone = normalizePhoneKey(String(r?.mobileNo || ''));
+          const boostNo = cleanStr(r?.boostNo, 30).toLowerCase();
+          const idx = db.campaigns.findIndex(
+            (c) =>
+              (id && c.id === id) ||
+              (code && c.code.toLowerCase() === code) ||
+              (c.name.trim().toLowerCase() === name.toLowerCase() &&
+                (!phone || normalizePhoneKey(c.mobileNo) === phone) &&
+                (!boostNo || c.boostNo.trim().toLowerCase() === boostNo))
+          );
+          if (idx >= 0) {
+            const prevBill = db.campaigns[idx].billStatus;
+            const nextCampaign = buildCampaign(r, db.campaigns[idx]);
+            db.campaigns[idx] = nextCampaign;
+            counts.campaignsUpdated += 1;
+            if (prevBill !== 'done' && nextCampaign.billStatus === 'done') {
+              pushBillDoneNotification(db, nextCampaign, actorName);
+            }
+          } else {
+            const created = buildCampaign(r);
+            db.campaigns.push(created);
+            counts.campaignsAdded += 1;
+            if (created.billStatus === 'done') {
+              pushBillDoneNotification(db, created, actorName);
+            }
+          }
+        }
+      }
+    }
+
+    if (paymentsIn.length > 0) {
+      const makePay = (r: Record<string, unknown>, existing?: Payment): Payment => {
+        const rate =
+          r.exchangeRate !== undefined && finiteNonNeg(r.exchangeRate) > 0
+            ? finiteNonNeg(r.exchangeRate)
+            : existing?.exchangeRate || db.settings.usdToBdtRate || 145;
+        const amountUsd =
+          r.amountUsd !== undefined ? finiteNonNeg(r.amountUsd) : existing?.amountUsd || 0;
+        const paidUsd =
+          r.paidUsd !== undefined ? finiteNonNeg(r.paidUsd) : existing?.paidUsd || 0;
+        const status: PaymentStatus =
+          r.status === 'paid' || r.status === 'partial' || r.status === 'pending'
+            ? r.status
+            : amountUsd > 0 && paidUsd >= amountUsd
+            ? 'paid'
+            : paidUsd > 0
+            ? 'partial'
+            : existing?.status || 'pending';
+        const method: PaymentMethod = PAYMENT_METHODS.includes(r.method as PaymentMethod)
+          ? (r.method as PaymentMethod)
+          : existing?.method || 'bKash';
+        const campaignName =
+          cleanStr(r.campaignName || r.description, 120) || existing?.campaignName || 'Client';
+        return {
+          id: existing?.id || cleanStr(r.id, 40) || `pay-${crypto.randomUUID().slice(0, 8)}`,
+          invoiceNo:
+            cleanStr(r.invoiceNo, 30) ||
+            existing?.invoiceNo ||
+            `INV-${String(db.payments.length + counts.paymentsAdded + 1).padStart(3, '0')}`,
+          campaignId: cleanStr(r.campaignId, 40) || existing?.campaignId || '',
+          campaignName,
+          mobileNo: cleanStr(r.mobileNo, 30) || existing?.mobileNo || '',
+          boostNo: cleanStr(r.boostNo, 30) || existing?.boostNo || '1st Boost',
+          description: cleanStr(r.description, 160) || existing?.description || campaignName,
+          amountUsd,
+          paidUsd: status === 'paid' && paidUsd === 0 ? amountUsd : paidUsd,
+          exchangeRate: rate,
+          status,
+          method,
+          dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.dueDate || ''))
+            ? String(r.dueDate)
+            : existing?.dueDate || today,
+          paidDate: status === 'paid' ? existing?.paidDate || today : null,
+          reference: cleanStr(r.reference, 80) || existing?.reference || '',
+          notes: cleanStr(r.notes, 400) || existing?.notes || '',
+          receiptUrl: existing?.receiptUrl,
+          updatedAt: nowIso,
+        };
+      };
+
+      if (importMode === 'replace') {
+        db.payments = [];
+        for (const r of paymentsIn) {
+          if (!cleanStr(r?.campaignName || r?.description, 120)) continue;
+          db.payments.push(makePay(r));
+          counts.paymentsAdded += 1;
+        }
+      } else {
+        for (const r of paymentsIn) {
+          const name = cleanStr(r?.campaignName || r?.description, 120);
+          if (!name) continue;
+          const id = cleanStr(r?.id, 40);
+          const inv = cleanStr(r?.invoiceNo, 30).toLowerCase();
+          const boostNo = cleanStr(r?.boostNo, 30).toLowerCase();
+          const idx = db.payments.findIndex(
+            (p) =>
+              (id && p.id === id) ||
+              (inv && p.invoiceNo.toLowerCase() === inv) ||
+              (p.campaignName.trim().toLowerCase() === name.toLowerCase() &&
+                p.boostNo.trim().toLowerCase() === boostNo)
+          );
+          if (idx >= 0) {
+            db.payments[idx] = makePay(r, db.payments[idx]);
+            counts.paymentsUpdated += 1;
+          } else {
+            db.payments.push(makePay(r));
+            counts.paymentsAdded += 1;
+          }
+        }
+      }
+    }
+
+    if (teamLeadersIn.length > 0) {
+      const makeTl = (r: Record<string, unknown>, existing?: TeamLeader): TeamLeader => {
+        const name = cleanStr(r.name, 100) || existing?.name || 'Leader';
+        const emailRaw = cleanStr(r.email, 160);
+        return {
+          id: existing?.id || cleanStr(r.id, 40) || `tl-${crypto.randomUUID().slice(0, 8)}`,
+          name,
+          nameBn: cleanStr(r.nameBn, 120) || existing?.nameBn || name,
+          phone: cleanStr(r.phone, 30) || existing?.phone || '',
+          email: emailRaw && isValidEmail(emailRaw) ? emailRaw : existing?.email || '',
+          facebookId: cleanFbIdOrLink(r.facebookId) || existing?.facebookId || '',
+          designation: cleanStr(r.designation, 80) || existing?.designation || '',
+          department: cleanStr(r.department, 80) || existing?.department || '',
+          region: cleanStr(r.region, 80) || existing?.region || '',
+          avatarUrl: existing?.avatarUrl || '',
+          notes: cleanStr(r.notes, 400) || existing?.notes || '',
+          status: r.status === 'inactive' ? 'inactive' : existing?.status || 'active',
+          createdAt: existing?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+      };
+
+      if (importMode === 'replace') {
+        db.teamLeaders = [];
+        for (const r of teamLeadersIn) {
+          if (!cleanStr(r?.name, 100)) continue;
+          db.teamLeaders.push(makeTl(r));
+          counts.teamLeadersAdded += 1;
+        }
+      } else {
+        for (const r of teamLeadersIn) {
+          const name = cleanStr(r?.name, 100);
+          if (!name) continue;
+          const id = cleanStr(r?.id, 40);
+          const idx = db.teamLeaders.findIndex(
+            (l) => (id && l.id === id) || l.name.trim().toLowerCase() === name.toLowerCase()
+          );
+          if (idx >= 0) {
+            db.teamLeaders[idx] = makeTl(r, db.teamLeaders[idx]);
+            counts.teamLeadersUpdated += 1;
+          } else {
+            db.teamLeaders.push(makeTl(r));
+            counts.teamLeadersAdded += 1;
+          }
+        }
+      }
+    }
+
+    if (appointmentsIn.length > 0) {
+      const makeApt = (r: Record<string, unknown>, existing?: Appointment): Appointment => {
+        const title = cleanStr(r.title || r.participant, 120) || existing?.title || 'Appointment';
+        return {
+          id: existing?.id || cleanStr(r.id, 40) || `apt-${crypto.randomUUID().slice(0, 8)}`,
+          title,
+          titleBn: cleanStr(r.titleBn, 140) || existing?.titleBn || title,
+          type: APPOINTMENT_TYPES.includes(r.type as AppointmentType)
+            ? (r.type as AppointmentType)
+            : existing?.type || 'Consultation',
+          participant: cleanStr(r.participant, 120) || existing?.participant || '',
+          branch: cleanStr(r.branch, 80) || existing?.branch || 'Dhanmondi Head Office',
+          date: /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || ''))
+            ? String(r.date)
+            : existing?.date || today,
+          time: cleanStr(r.time, 20) || existing?.time || '10:30',
+          durationMins:
+            r.durationMins !== undefined ? finiteInt(r.durationMins) || 45 : existing?.durationMins || 45,
+          status: APPOINTMENT_STATUSES.includes(r.status as AppointmentStatus)
+            ? (r.status as AppointmentStatus)
+            : existing?.status || 'upcoming',
+          notes: cleanStr(r.notes, 400) || existing?.notes || '',
+          updatedAt: nowIso,
+        };
+      };
+
+      if (importMode === 'replace') {
+        db.appointments = [];
+        for (const r of appointmentsIn) {
+          if (!cleanStr(r?.title || r?.participant, 120)) continue;
+          db.appointments.push(makeApt(r));
+          counts.appointmentsAdded += 1;
+        }
+      } else {
+        for (const r of appointmentsIn) {
+          const title = cleanStr(r?.title || r?.participant, 120);
+          if (!title) continue;
+          const id = cleanStr(r?.id, 40);
+          const date = /^\d{4}-\d{2}-\d{2}$/.test(String(r?.date || '')) ? String(r.date) : '';
+          const idx = db.appointments.findIndex(
+            (a) =>
+              (id && a.id === id) ||
+              (a.title.trim().toLowerCase() === title.toLowerCase() && (!date || a.date === date))
+          );
+          if (idx >= 0) {
+            db.appointments[idx] = makeApt(r, db.appointments[idx]);
+            counts.appointmentsUpdated += 1;
+          } else {
+            db.appointments.push(makeApt(r));
+            counts.appointmentsAdded += 1;
+          }
+        }
+      }
+    }
+
+    if (settingsPatch) {
+      if (typeof settingsPatch.usdToBdtRate === 'number' && settingsPatch.usdToBdtRate > 0 && settingsPatch.usdToBdtRate < 1000) {
+        db.settings.usdToBdtRate = round2(settingsPatch.usdToBdtRate);
+        counts.settingsUpdated = true;
+      }
+      if (typeof settingsPatch.mainDollarRate === 'number' && settingsPatch.mainDollarRate > 0 && settingsPatch.mainDollarRate < 1000) {
+        db.settings.mainDollarRate = round2(settingsPatch.mainDollarRate);
+        counts.settingsUpdated = true;
+      }
+      if (typeof settingsPatch.vatRatePercent === 'number' && settingsPatch.vatRatePercent >= 0 && settingsPatch.vatRatePercent <= 100) {
+        db.settings.vatRatePercent = round2(settingsPatch.vatRatePercent);
+        counts.settingsUpdated = true;
+      }
+      if (typeof settingsPatch.taxRatePercent === 'number' && settingsPatch.taxRatePercent >= 0 && settingsPatch.taxRatePercent <= 100) {
+        db.settings.taxRatePercent = round2(settingsPatch.taxRatePercent);
+        counts.settingsUpdated = true;
+      }
+      if (typeof settingsPatch.defaultBudgetCapUsd === 'number' && settingsPatch.defaultBudgetCapUsd > 0 && settingsPatch.defaultBudgetCapUsd <= 100000) {
+        db.settings.defaultBudgetCapUsd = round2(settingsPatch.defaultBudgetCapUsd);
+        counts.settingsUpdated = true;
+      }
+      if (counts.settingsUpdated) db.settings.updatedAt = nowIso;
+    }
+
+    const summary = `+${counts.campaignsAdded}/~${counts.campaignsUpdated} campaigns, +${counts.paymentsAdded}/~${counts.paymentsUpdated} payments, +${counts.teamLeadersAdded}/~${counts.teamLeadersUpdated} leaders, +${counts.appointmentsAdded}/~${counts.appointmentsUpdated} appointments`;
+    appendAudit(db, {
+      actorEmail,
+      actorName,
+      actorRole,
+      module: 'import',
+      action: 'update',
+      entityId: importMode,
+      summary: `${auditLabel || `Whole-app ${importMode.toUpperCase()} import`}: ${summary}${backupFilename ? ` (backup: ${backupFilename})` : ''}.`,
+    });
+    saveAndBroadcast(db, 'whole_app', importMode);
+    return { counts, backupFilename, summary };
+  };
+
   app.post(
     '/api/import/whole-app-apply',
     requireAdmin,
@@ -2983,7 +3406,6 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'Please confirm replacing all existing data.' });
         return;
       }
-
       if (
         campaignsIn.length === 0 &&
         paymentsIn.length === 0 &&
@@ -2996,384 +3418,285 @@ async function startServer(): Promise<void> {
       }
 
       const db = getDb();
-      let backupFilename = '';
-      if (importMode === 'replace') {
-        backupFilename = createBackupSnapshot(db, 'pre-replace');
+      const { counts, backupFilename } = applyWholeAppDataset(db, {
+        importMode,
+        campaignsIn,
+        paymentsIn,
+        teamLeadersIn,
+        appointmentsIn,
+        settingsPatch,
+        actorName: req.authUser!.name,
+        actorEmail: req.authUser!.email,
+        actorRole: req.authUser!.role,
+      });
+      res.json({ ok: true, importMode, counts, backupFilename });
+    }
+  );
+
+  // =========================================================================
+  // REAL-TIME LIVE LINKS (Meta Ads Sheet / Google Drive / CSV-JSON HTTPS)
+  // =========================================================================
+  const LIVE_LINK_TYPES: LiveLinkSourceType[] = [
+    'meta_sheet',
+    'google_sheet',
+    'google_drive',
+    'csv_json_url',
+  ];
+  const LIVE_INTERVALS = [5, 15, 30, 60] as const;
+  const activeLiveSyncIds = new Set<string>();
+
+  async function runLiveLinkSync(
+    linkId: string,
+    actor: { name: string; email: string; role: UserRole },
+    trigger: 'manual' | 'auto'
+  ): Promise<{ liveLink: LiveLinkSource; summary: string; counts: Record<string, number | boolean> }> {
+    if (activeLiveSyncIds.has(linkId)) {
+      throw new Error('This live link is already syncing. Please wait a moment.');
+    }
+    const db = getDb();
+    const list = db.liveLinks || [];
+    const idx = list.findIndex((l) => l.id === linkId);
+    if (idx < 0) {
+      throw new Error('Live link not found.');
+    }
+    const link = list[idx];
+    activeLiveSyncIds.add(linkId);
+    try {
+      await assertSafeRemoteUrl(link.url);
+      const analyzed = await analyzeWholeAppInput(
+        { mode: 'link', url: link.url },
+        {
+          campaigns: db.campaigns,
+          payments: db.payments,
+          teamLeaders: db.teamLeaders || [],
+          appointments: db.appointments,
+        }
+      );
+      const totalDetected =
+        analyzed.campaigns.length +
+        analyzed.payments.length +
+        analyzed.teamLeaders.length +
+        analyzed.appointments.length;
+      if (totalDetected === 0 && !analyzed.settingsPatch) {
+        throw new Error('No campaign, payment, leader, or appointment rows were detected at this link.');
       }
 
+      const applied = applyWholeAppDataset(db, {
+        importMode: link.updateMode,
+        campaignsIn: analyzed.campaigns,
+        paymentsIn: analyzed.payments,
+        teamLeadersIn: analyzed.teamLeaders,
+        appointmentsIn: analyzed.appointments,
+        settingsPatch: analyzed.settingsPatch || null,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        auditLabel: `Live link ${trigger.toUpperCase()} sync (${link.name})`,
+      });
+
+      const currentIdx = (db.liveLinks || []).findIndex((l) => l.id === linkId);
       const nowIso = new Date().toISOString();
-      const today = nowIso.slice(0, 10);
-      const counts = {
-        campaignsAdded: 0,
-        campaignsUpdated: 0,
-        paymentsAdded: 0,
-        paymentsUpdated: 0,
-        teamLeadersAdded: 0,
-        teamLeadersUpdated: 0,
-        appointmentsAdded: 0,
-        appointmentsUpdated: 0,
-        settingsUpdated: false,
-      };
-
-      const buildCampaign = (r: Record<string, unknown>, existing?: Campaign): Campaign => {
-        const spendUsd =
-          r.spendUsd !== undefined ? finiteNonNeg(r.spendUsd) : existing?.spendUsd || 0;
-        const budgetCapUsd =
-          r.budgetCapUsd !== undefined && finiteNonNeg(r.budgetCapUsd) > 0
-            ? finiteNonNeg(r.budgetCapUsd)
-            : existing?.budgetCapUsd || db.settings.defaultBudgetCapUsd || 21;
-        const dollarExtendedUsd =
-          r.dollarExtendedUsd !== undefined
-            ? finiteNonNeg(r.dollarExtendedUsd)
-            : existing?.dollarExtendedUsd || 0;
-        const campaignType: CampaignType =
-          r.campaignType === 'old' || r.campaignType === 'other' || r.campaignType === 'new'
-            ? r.campaignType
-            : existing?.campaignType || 'new';
-        const billStatus: BillStatus =
-          r.billStatus === 'done' || r.billStatus === 'pending'
-            ? r.billStatus
-            : existing?.billStatus || 'pending';
-        const smsLeads =
-          r.smsLeads !== undefined || r.leads !== undefined
-            ? finiteInt(r.smsLeads ?? r.leads)
-            : existing?.smsLeads || existing?.leads || 0;
-        const name = cleanStr(r.name, 120) || existing?.name || 'Untitled';
-        const boostDone =
-          typeof r.boostDone === 'boolean' ? r.boostDone : existing?.boostDone || false;
+      if (currentIdx >= 0 && db.liveLinks) {
+        db.liveLinks[currentIdx] = {
+          ...db.liveLinks[currentIdx],
+          lastSyncAt: nowIso,
+          lastSyncStatus: 'ok',
+          lastSyncSummary: applied.summary,
+          lastSyncError: '',
+        };
+        saveDb(db);
         return {
-          id: existing?.id || cleanStr(r.id, 40) || `cmp-${crypto.randomUUID().slice(0, 8)}`,
-          code:
-            cleanStr(r.code, 30) ||
-            existing?.code ||
-            `GSH-${String(db.campaigns.length + counts.campaignsAdded + 1).padStart(3, '0')}`,
-          name,
-          nameBn: cleanStr(r.nameBn, 160) || existing?.nameBn || name,
-          mobileNo: cleanStr(r.mobileNo, 30) || existing?.mobileNo || '',
-          email: cleanStr(r.email, 160) || existing?.email || '',
-          teamLeader: cleanStr(r.teamLeader, 80) || existing?.teamLeader || req.authUser!.name,
-          boostNo: cleanStr(r.boostNo, 30) || existing?.boostNo || '1st Boost',
-          boostFrom: cleanStr(r.boostFrom, 80) || existing?.boostFrom || '',
-          boostRequestDate:
-            cleanStr(r.boostRequestDate, 20) || existing?.boostRequestDate || '',
-          joiningDate: cleanStr(r.joiningDate, 20) || existing?.joiningDate || '',
-          gender:
-            r.gender === 'Male' || r.gender === 'Female' || r.gender === 'Other'
-              ? r.gender
-              : existing?.gender || '',
-          campaignType,
-          adType: cleanStr(r.adType, 60) || existing?.adType || 'SMS / Messages',
-          resultsRaw: cleanStr(r.resultsRaw, 60) || existing?.resultsRaw || String(smsLeads),
-          billStatus,
-          boostDone,
-          boostDoneDate: boostDone ? cleanStr(r.boostDoneDate, 20) || existing?.boostDoneDate || today : null,
-          websiteDone:
-            typeof r.websiteDone === 'boolean' ? r.websiteDone : existing?.websiteDone || false,
-          googleFormDone:
-            typeof r.googleFormDone === 'boolean'
-              ? r.googleFormDone
-              : existing?.googleFormDone || false,
-          boostStatus: BOOST_STATUSES.includes(r.boostStatus as BoostUpdateStatus)
-            ? (r.boostStatus as BoostUpdateStatus)
-            : existing?.boostStatus || 'active',
-          channel: CAMPAIGN_CHANNELS.includes(r.channel as CampaignChannel)
-            ? (r.channel as CampaignChannel)
-            : existing?.channel || 'Meta Ads',
-          status: billStatus === 'done' ? 'completed' : existing?.status || 'active',
-          region: cleanStr(r.region, 80) || existing?.region || 'Dhaka Division',
-          owner: cleanStr(r.owner || r.teamLeader, 80) || existing?.owner || req.authUser!.name,
-          startDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.startDate || ''))
-            ? String(r.startDate)
-            : existing?.startDate || today,
-          endDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.endDate || ''))
-            ? String(r.endDate)
-            : existing?.endDate || today,
-          hasNoEndDate:
-            typeof r.hasNoEndDate === 'boolean' ? r.hasNoEndDate : existing?.hasNoEndDate || false,
-          boostDateExtendedDays:
-            r.boostDateExtendedDays !== undefined
-              ? finiteInt(r.boostDateExtendedDays)
-              : existing?.boostDateExtendedDays || 0,
-          dollarExtendedUsd,
-          budgetCapUsd,
-          budgetUsd: round2(budgetCapUsd + dollarExtendedUsd),
-          spendUsd,
-          reach: r.reach !== undefined ? finiteInt(r.reach) : existing?.reach || 0,
-          impressions:
-            r.impressions !== undefined ? finiteInt(r.impressions) : existing?.impressions || 0,
-          leads: smsLeads,
-          smsLeads,
-          conversions:
-            r.conversions !== undefined ? finiteInt(r.conversions) : existing?.conversions || 0,
-          problem: cleanStr(r.problem, 300) || existing?.problem || '',
-          solution: cleanStr(r.solution, 300) || existing?.solution || '',
-          facebookPageLink:
-            cleanFbIdOrLink(r.facebookPageLink) || existing?.facebookPageLink || '',
-          boostPostLink: cleanHttpUrl(r.boostPostLink) || existing?.boostPostLink || '',
-          adCreativeId: cleanStr(r.adCreativeId, 60) || existing?.adCreativeId || '',
-          notes: cleanStr(r.notes, 400) || existing?.notes || '',
-          createdAt: existing?.createdAt || nowIso,
-          updatedAt: nowIso,
+          liveLink: db.liveLinks[currentIdx],
+          summary: applied.summary,
+          counts: applied.counts,
         };
+      }
+      throw new Error('Live link was removed during sync.');
+    } catch (err) {
+      const msg = cleanStr(err instanceof Error ? err.message : 'Sync failed.', 240);
+      const errDb = getDb();
+      const errIdx = (errDb.liveLinks || []).findIndex((l) => l.id === linkId);
+      if (errIdx >= 0 && errDb.liveLinks) {
+        errDb.liveLinks[errIdx] = {
+          ...errDb.liveLinks[errIdx],
+          lastSyncAt: new Date().toISOString(),
+          lastSyncStatus: 'error',
+          lastSyncError: msg,
+        };
+        saveDb(errDb);
+      }
+      throw new Error(msg);
+    } finally {
+      activeLiveSyncIds.delete(linkId);
+    }
+  }
+
+  app.get('/api/live-links', requireAuth, (_req, res) => {
+    const db = getDb();
+    res.json({ liveLinks: db.liveLinks || [] });
+  });
+
+  app.post('/api/live-links', requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const body = req.body || {};
+      const name = cleanStr(body.name, 100);
+      const rawUrl = cleanStr(body.url, 600);
+      if (!name || !rawUrl) {
+        res.status(400).json({ error: 'Name and secure HTTPS URL are required.' });
+        return;
+      }
+      await assertSafeRemoteUrl(rawUrl);
+
+      const sourceType: LiveLinkSourceType = LIVE_LINK_TYPES.includes(body.sourceType)
+        ? body.sourceType
+        : 'meta_sheet';
+      const updateMode: 'merge' | 'replace' = body.updateMode === 'replace' ? 'replace' : 'merge';
+      const intervalMinutes: 5 | 15 | 30 | 60 = LIVE_INTERVALS.includes(Number(body.intervalMinutes) as 5 | 15 | 30 | 60)
+        ? (Number(body.intervalMinutes) as 5 | 15 | 30 | 60)
+        : 15;
+      const autoSyncEnabled = Boolean(body.autoSyncEnabled);
+
+      const db = getDb();
+      const liveLink: LiveLinkSource = {
+        id: `llk-${crypto.randomUUID().slice(0, 8)}`,
+        name,
+        sourceType,
+        url: rawUrl,
+        updateMode,
+        autoSyncEnabled,
+        intervalMinutes,
+        lastSyncAt: null,
+        lastSyncStatus: 'idle',
+        lastSyncSummary: '',
+        lastSyncError: '',
+        createdAt: new Date().toISOString(),
+        createdByName: req.authUser!.name,
       };
-
-      if (campaignsIn.length > 0) {
-        if (importMode === 'replace') {
-          db.campaigns = [];
-          for (const r of campaignsIn) {
-            if (!cleanStr(r?.name, 120)) continue;
-            db.campaigns.push(buildCampaign(r));
-            counts.campaignsAdded += 1;
-          }
-        } else {
-          for (const r of campaignsIn) {
-            const name = cleanStr(r?.name, 120);
-            if (!name) continue;
-            const id = cleanStr(r?.id, 40);
-            const code = cleanStr(r?.code, 30).toLowerCase();
-            const phone = normalizePhoneKey(String(r?.mobileNo || ''));
-            const boostNo = cleanStr(r?.boostNo, 30).toLowerCase();
-            const idx = db.campaigns.findIndex(
-              (c) =>
-                (id && c.id === id) ||
-                (code && c.code.toLowerCase() === code) ||
-                (c.name.trim().toLowerCase() === name.toLowerCase() &&
-                  (!phone || normalizePhoneKey(c.mobileNo) === phone) &&
-                  (!boostNo || c.boostNo.trim().toLowerCase() === boostNo))
-            );
-            if (idx >= 0) {
-              db.campaigns[idx] = buildCampaign(r, db.campaigns[idx]);
-              counts.campaignsUpdated += 1;
-            } else {
-              db.campaigns.push(buildCampaign(r));
-              counts.campaignsAdded += 1;
-            }
-          }
-        }
-      }
-
-      if (paymentsIn.length > 0) {
-        const makePay = (r: Record<string, unknown>, existing?: Payment): Payment => {
-          const rate =
-            r.exchangeRate !== undefined && finiteNonNeg(r.exchangeRate) > 0
-              ? finiteNonNeg(r.exchangeRate)
-              : existing?.exchangeRate || db.settings.usdToBdtRate || 145;
-          const amountUsd =
-            r.amountUsd !== undefined ? finiteNonNeg(r.amountUsd) : existing?.amountUsd || 0;
-          const paidUsd =
-            r.paidUsd !== undefined ? finiteNonNeg(r.paidUsd) : existing?.paidUsd || 0;
-          const status: PaymentStatus =
-            r.status === 'paid' || r.status === 'partial' || r.status === 'pending'
-              ? r.status
-              : amountUsd > 0 && paidUsd >= amountUsd
-              ? 'paid'
-              : paidUsd > 0
-              ? 'partial'
-              : existing?.status || 'pending';
-          const method: PaymentMethod = PAYMENT_METHODS.includes(r.method as PaymentMethod)
-            ? (r.method as PaymentMethod)
-            : existing?.method || 'bKash';
-          const campaignName =
-            cleanStr(r.campaignName || r.description, 120) || existing?.campaignName || 'Client';
-          return {
-            id: existing?.id || cleanStr(r.id, 40) || `pay-${crypto.randomUUID().slice(0, 8)}`,
-            invoiceNo:
-              cleanStr(r.invoiceNo, 30) ||
-              existing?.invoiceNo ||
-              `INV-${String(db.payments.length + counts.paymentsAdded + 1).padStart(3, '0')}`,
-            campaignId: cleanStr(r.campaignId, 40) || existing?.campaignId || '',
-            campaignName,
-            mobileNo: cleanStr(r.mobileNo, 30) || existing?.mobileNo || '',
-            boostNo: cleanStr(r.boostNo, 30) || existing?.boostNo || '1st Boost',
-            description: cleanStr(r.description, 160) || existing?.description || campaignName,
-            amountUsd,
-            paidUsd: status === 'paid' && paidUsd === 0 ? amountUsd : paidUsd,
-            exchangeRate: rate,
-            status,
-            method,
-            dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(r.dueDate || ''))
-              ? String(r.dueDate)
-              : existing?.dueDate || today,
-            paidDate: status === 'paid' ? existing?.paidDate || today : null,
-            reference: cleanStr(r.reference, 80) || existing?.reference || '',
-            notes: cleanStr(r.notes, 400) || existing?.notes || '',
-            receiptUrl: existing?.receiptUrl,
-            updatedAt: nowIso,
-          };
-        };
-
-        if (importMode === 'replace') {
-          db.payments = [];
-          for (const r of paymentsIn) {
-            if (!cleanStr(r?.campaignName || r?.description, 120)) continue;
-            db.payments.push(makePay(r));
-            counts.paymentsAdded += 1;
-          }
-        } else {
-          for (const r of paymentsIn) {
-            const name = cleanStr(r?.campaignName || r?.description, 120);
-            if (!name) continue;
-            const id = cleanStr(r?.id, 40);
-            const inv = cleanStr(r?.invoiceNo, 30).toLowerCase();
-            const boostNo = cleanStr(r?.boostNo, 30).toLowerCase();
-            const idx = db.payments.findIndex(
-              (p) =>
-                (id && p.id === id) ||
-                (inv && p.invoiceNo.toLowerCase() === inv) ||
-                (p.campaignName.trim().toLowerCase() === name.toLowerCase() &&
-                  p.boostNo.trim().toLowerCase() === boostNo)
-            );
-            if (idx >= 0) {
-              db.payments[idx] = makePay(r, db.payments[idx]);
-              counts.paymentsUpdated += 1;
-            } else {
-              db.payments.push(makePay(r));
-              counts.paymentsAdded += 1;
-            }
-          }
-        }
-      }
-
-      if (teamLeadersIn.length > 0) {
-        const makeTl = (r: Record<string, unknown>, existing?: TeamLeader): TeamLeader => {
-          const name = cleanStr(r.name, 100) || existing?.name || 'Leader';
-          const emailRaw = cleanStr(r.email, 160);
-          return {
-            id: existing?.id || cleanStr(r.id, 40) || `tl-${crypto.randomUUID().slice(0, 8)}`,
-            name,
-            nameBn: cleanStr(r.nameBn, 120) || existing?.nameBn || name,
-            phone: cleanStr(r.phone, 30) || existing?.phone || '',
-            email: emailRaw && isValidEmail(emailRaw) ? emailRaw : existing?.email || '',
-            facebookId: cleanFbIdOrLink(r.facebookId) || existing?.facebookId || '',
-            designation: cleanStr(r.designation, 80) || existing?.designation || '',
-            department: cleanStr(r.department, 80) || existing?.department || '',
-            region: cleanStr(r.region, 80) || existing?.region || '',
-            avatarUrl: existing?.avatarUrl || '',
-            notes: cleanStr(r.notes, 400) || existing?.notes || '',
-            status: r.status === 'inactive' ? 'inactive' : existing?.status || 'active',
-            createdAt: existing?.createdAt || nowIso,
-            updatedAt: nowIso,
-          };
-        };
-
-        if (importMode === 'replace') {
-          db.teamLeaders = [];
-          for (const r of teamLeadersIn) {
-            if (!cleanStr(r?.name, 100)) continue;
-            db.teamLeaders.push(makeTl(r));
-            counts.teamLeadersAdded += 1;
-          }
-        } else {
-          for (const r of teamLeadersIn) {
-            const name = cleanStr(r?.name, 100);
-            if (!name) continue;
-            const id = cleanStr(r?.id, 40);
-            const idx = db.teamLeaders.findIndex(
-              (l) => (id && l.id === id) || l.name.trim().toLowerCase() === name.toLowerCase()
-            );
-            if (idx >= 0) {
-              db.teamLeaders[idx] = makeTl(r, db.teamLeaders[idx]);
-              counts.teamLeadersUpdated += 1;
-            } else {
-              db.teamLeaders.push(makeTl(r));
-              counts.teamLeadersAdded += 1;
-            }
-          }
-        }
-      }
-
-      if (appointmentsIn.length > 0) {
-        const makeApt = (r: Record<string, unknown>, existing?: Appointment): Appointment => {
-          const title = cleanStr(r.title || r.participant, 120) || existing?.title || 'Appointment';
-          return {
-            id: existing?.id || cleanStr(r.id, 40) || `apt-${crypto.randomUUID().slice(0, 8)}`,
-            title,
-            titleBn: cleanStr(r.titleBn, 140) || existing?.titleBn || title,
-            type: APPOINTMENT_TYPES.includes(r.type as AppointmentType)
-              ? (r.type as AppointmentType)
-              : existing?.type || 'Consultation',
-            participant: cleanStr(r.participant, 120) || existing?.participant || '',
-            branch: cleanStr(r.branch, 80) || existing?.branch || 'Dhanmondi Head Office',
-            date: /^\d{4}-\d{2}-\d{2}$/.test(String(r.date || ''))
-              ? String(r.date)
-              : existing?.date || today,
-            time: cleanStr(r.time, 20) || existing?.time || '10:30',
-            durationMins:
-              r.durationMins !== undefined ? finiteInt(r.durationMins) || 45 : existing?.durationMins || 45,
-            status: APPOINTMENT_STATUSES.includes(r.status as AppointmentStatus)
-              ? (r.status as AppointmentStatus)
-              : existing?.status || 'upcoming',
-            notes: cleanStr(r.notes, 400) || existing?.notes || '',
-            updatedAt: nowIso,
-          };
-        };
-
-        if (importMode === 'replace') {
-          db.appointments = [];
-          for (const r of appointmentsIn) {
-            if (!cleanStr(r?.title || r?.participant, 120)) continue;
-            db.appointments.push(makeApt(r));
-            counts.appointmentsAdded += 1;
-          }
-        } else {
-          for (const r of appointmentsIn) {
-            const title = cleanStr(r?.title || r?.participant, 120);
-            if (!title) continue;
-            const id = cleanStr(r?.id, 40);
-            const date = /^\d{4}-\d{2}-\d{2}$/.test(String(r?.date || '')) ? String(r.date) : '';
-            const idx = db.appointments.findIndex(
-              (a) =>
-                (id && a.id === id) ||
-                (a.title.trim().toLowerCase() === title.toLowerCase() && (!date || a.date === date))
-            );
-            if (idx >= 0) {
-              db.appointments[idx] = makeApt(r, db.appointments[idx]);
-              counts.appointmentsUpdated += 1;
-            } else {
-              db.appointments.push(makeApt(r));
-              counts.appointmentsAdded += 1;
-            }
-          }
-        }
-      }
-
-      if (settingsPatch) {
-        if (typeof settingsPatch.usdToBdtRate === 'number' && settingsPatch.usdToBdtRate > 0 && settingsPatch.usdToBdtRate < 1000) {
-          db.settings.usdToBdtRate = round2(settingsPatch.usdToBdtRate);
-          counts.settingsUpdated = true;
-        }
-        if (typeof settingsPatch.mainDollarRate === 'number' && settingsPatch.mainDollarRate > 0 && settingsPatch.mainDollarRate < 1000) {
-          db.settings.mainDollarRate = round2(settingsPatch.mainDollarRate);
-          counts.settingsUpdated = true;
-        }
-        if (typeof settingsPatch.vatRatePercent === 'number' && settingsPatch.vatRatePercent >= 0 && settingsPatch.vatRatePercent <= 100) {
-          db.settings.vatRatePercent = round2(settingsPatch.vatRatePercent);
-          counts.settingsUpdated = true;
-        }
-        if (typeof settingsPatch.taxRatePercent === 'number' && settingsPatch.taxRatePercent >= 0 && settingsPatch.taxRatePercent <= 100) {
-          db.settings.taxRatePercent = round2(settingsPatch.taxRatePercent);
-          counts.settingsUpdated = true;
-        }
-        if (typeof settingsPatch.defaultBudgetCapUsd === 'number' && settingsPatch.defaultBudgetCapUsd > 0 && settingsPatch.defaultBudgetCapUsd <= 100000) {
-          db.settings.defaultBudgetCapUsd = round2(settingsPatch.defaultBudgetCapUsd);
-          counts.settingsUpdated = true;
-        }
-        if (counts.settingsUpdated) db.settings.updatedAt = nowIso;
-      }
-
+      db.liveLinks = [liveLink, ...(db.liveLinks || [])].slice(0, 30);
       appendAudit(db, {
         actorEmail: req.authUser!.email,
         actorName: req.authUser!.name,
         actorRole: req.authUser!.role,
         module: 'import',
-        action: 'update',
-        entityId: importMode,
-        summary: `Whole-app ${importMode.toUpperCase()} import: +${counts.campaignsAdded}/~${counts.campaignsUpdated} campaigns, +${counts.paymentsAdded}/~${counts.paymentsUpdated} payments, +${counts.teamLeadersAdded}/~${counts.teamLeadersUpdated} leaders, +${counts.appointmentsAdded}/~${counts.appointmentsUpdated} appointments${backupFilename ? ` (backup: ${backupFilename})` : ''}.`,
+        action: 'create',
+        entityId: liveLink.id,
+        summary: `Added live sync link "${name}" (${sourceType}, ${updateMode}, auto: ${autoSyncEnabled ? `${intervalMinutes}m` : 'off'}).`,
       });
-      saveAndBroadcast(db, 'whole_app', importMode);
-      res.json({ ok: true, importMode, counts, backupFilename });
+      saveDb(db);
+      res.status(201).json({ liveLink });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save live link.' });
+    }
+  });
+
+  app.put('/api/live-links/:id', requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const db = getDb();
+      const list = db.liveLinks || [];
+      const idx = list.findIndex((l) => l.id === req.params.id);
+      if (idx < 0) {
+        res.status(404).json({ error: 'Live link not found.' });
+        return;
+      }
+      const body = req.body || {};
+      const existing = list[idx];
+      let nextUrl = existing.url;
+      if (typeof body.url === 'string' && body.url.trim()) {
+        nextUrl = cleanStr(body.url, 600);
+        await assertSafeRemoteUrl(nextUrl);
+      }
+      const nextInterval: 5 | 15 | 30 | 60 =
+        body.intervalMinutes !== undefined &&
+        LIVE_INTERVALS.includes(Number(body.intervalMinutes) as 5 | 15 | 30 | 60)
+          ? (Number(body.intervalMinutes) as 5 | 15 | 30 | 60)
+          : existing.intervalMinutes;
+      list[idx] = {
+        ...existing,
+        name: typeof body.name === 'string' && body.name.trim() ? cleanStr(body.name, 100) : existing.name,
+        sourceType: LIVE_LINK_TYPES.includes(body.sourceType) ? body.sourceType : existing.sourceType,
+        url: nextUrl,
+        updateMode:
+          body.updateMode === 'replace' || body.updateMode === 'merge'
+            ? body.updateMode
+            : existing.updateMode,
+        autoSyncEnabled:
+          typeof body.autoSyncEnabled === 'boolean'
+            ? body.autoSyncEnabled
+            : existing.autoSyncEnabled,
+        intervalMinutes: nextInterval,
+      };
+      db.liveLinks = list;
+      saveDb(db);
+      res.json({ liveLink: list[idx] });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update live link.' });
+    }
+  });
+
+  app.delete('/api/live-links/:id', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const before = (db.liveLinks || []).length;
+    db.liveLinks = (db.liveLinks || []).filter((l) => l.id !== req.params.id);
+    if (db.liveLinks.length === before) {
+      res.status(404).json({ error: 'Live link not found.' });
+      return;
+    }
+    appendAudit(db, {
+      actorEmail: req.authUser!.email,
+      actorName: req.authUser!.name,
+      actorRole: req.authUser!.role,
+      module: 'import',
+      action: 'delete',
+      entityId: req.params.id,
+      summary: `Removed live sync link ${req.params.id}.`,
+    });
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.post(
+    '/api/live-links/:id/sync',
+    requireAdmin,
+    importRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const result = await runLiveLinkSync(
+          req.params.id,
+          {
+            name: req.authUser!.name,
+            email: req.authUser!.email,
+            role: req.authUser!.role,
+          },
+          'manual'
+        );
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Live link sync failed.' });
+      }
     }
   );
+
+  // Background auto-sync scheduler (checks every 60s; never overlaps an active sync)
+  setInterval(() => {
+    const db = getDb();
+    const now = Date.now();
+    for (const link of db.liveLinks || []) {
+      if (!link.autoSyncEnabled) continue;
+      if (activeLiveSyncIds.has(link.id)) continue;
+      const lastTs = link.lastSyncAt ? Date.parse(link.lastSyncAt) : 0;
+      const dueMs = (link.intervalMinutes || 15) * 60 * 1000;
+      if (now - lastTs >= dueMs) {
+        runLiveLinkSync(
+          link.id,
+          { name: 'Auto-Sync Scheduler', email: 'system@gsh.local', role: 'admin' },
+          'auto'
+        ).catch(() => {
+          // error already persisted on link.lastSyncError
+        });
+      }
+    }
+  }, 60_000).unref();
+
 
   // ----------------- FULL MULTI-FORMAT EXPORT SUITE -----------------
   app.get('/api/export/excel', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -3664,6 +3987,32 @@ async function startServer(): Promise<void> {
       return;
     }
     res.json(snap);
+  });
+
+  app.get('/api/admin/export-source-zip', requireAdmin, (req: AuthenticatedRequest, res) => {
+    try {
+      const { buffer, fileCount } = buildSourceProjectZip(process.cwd());
+      const db = getDb();
+      appendAudit(db, {
+        actorName: req.authUser!.name,
+        actorEmail: req.authUser!.email,
+        actorRole: req.authUser!.role,
+        module: 'reports',
+        action: 'export',
+        entityId: 'source-zip',
+        summary: `Exported full VS Code source project ZIP (${fileCount} files, live secrets excluded)`,
+      });
+      saveDb(db);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="gsh-management-vscode-${dateStr}.zip"`);
+      res.setHeader('Content-Length', String(buffer.length));
+      res.send(buffer);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to generate source ZIP archive.',
+      });
+    }
   });
 
   app.use('/api', (_req, res) => {

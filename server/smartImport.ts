@@ -126,7 +126,7 @@ function isPrivateOrBlockedIp(ip: string): boolean {
   return true;
 }
 
-async function assertSafeRemoteUrl(rawUrl: string): Promise<URL> {
+export async function assertSafeRemoteUrl(rawUrl: string): Promise<URL> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
